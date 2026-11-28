@@ -39,6 +39,39 @@ describe('fileUtils', () => {
     })
   })
 
+  describe('sanitizeFilename', () => {
+    const utf8Bytes = (str) => Buffer.byteLength(str, 'utf8')
+
+    it('keeps a short filename as is', () => {
+      expect(fileUtils.sanitizeFilename('Episode 1.mp3')).to.equal('Episode 1.mp3')
+    })
+
+    it('trims a filename that is too long in utf-16 bytes', () => {
+      const result = fileUtils.sanitizeFilename('a'.repeat(300) + '.mp3')
+
+      expect(result.endsWith('.mp3')).to.be.true
+      expect(Buffer.byteLength(result, 'utf16le')).to.be.at.most(255)
+    })
+
+    it('trims a filename that is too long in utf-8 bytes (issue #4121)', () => {
+      // 102 chinese characters are 204 bytes in utf-16 but 306 bytes in utf-8
+      const title = '中文播客标题'.repeat(17)
+      const result = fileUtils.sanitizeFilename(title + '.mp3')
+
+      expect(result.endsWith('.mp3')).to.be.true
+      expect(utf8Bytes(result)).to.be.at.most(255)
+      expect(result.startsWith('中文播客标题')).to.be.true
+    })
+
+    it('does not split a character when trimming', () => {
+      const result = fileUtils.sanitizeFilename('😀'.repeat(100) + '.mp3')
+
+      expect(utf8Bytes(result)).to.be.at.most(255)
+      expect(Buffer.from(result, 'utf8').toString('utf8')).to.equal(result)
+      expect(result).to.not.include('\uFFFD')
+    })
+  })
+
   describe('recurseFiles', () => {
     let readdirStub, realpathStub, statStub
 
