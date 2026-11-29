@@ -5,6 +5,7 @@ const sinon = require('sinon')
 const Database = require('../../../server/Database')
 const Logger = require('../../../server/Logger')
 const BookScanner = require('../../../server/scanner/BookScanner')
+const AudioFileScanner = require('../../../server/scanner/AudioFileScanner')
 const LibraryScan = require('../../../server/scanner/LibraryScan')
 
 describe('BookScanner.rescanExistingBookLibraryItem', () => {
@@ -119,5 +120,59 @@ describe('BookScanner.rescanExistingBookLibraryItem', () => {
 
     const links = await Database.bookAuthorModel.findAll({ where: { bookId: book.id, authorId: author.id } })
     expect(links).to.have.lengthOf(1)
+  })
+})
+
+describe('BookScanner.getBookMetadataFromScanData', () => {
+  const audioFile = (index, filename, duration) => ({ index, metadata: { filename }, duration, chapters: [], metaTags: {} })
+  const audioFiles = [audioFile(1, '01 Intro.mp3', 100), audioFile(2, '02 Middle.mp3', 150), audioFile(3, '03 End.mp3', 50)]
+  const libraryItemData = { mediaMetadata: { title: 'Test Book' }, imageLibraryFiles: [], setBookMetadataFromFilenames: () => {} }
+  const libraryScan = { addLog: () => {} }
+
+  afterEach(() => {
+    sinon.restore()
+  })
+
+  it('names chapters after the audio files when the audio file meta tags source is off', async () => {
+    const librarySettings = { metadataPrecedence: ['folderStructure'] }
+    const bookMetadata = await BookScanner.getBookMetadataFromScanData(audioFiles, null, libraryItemData, libraryScan, librarySettings)
+    expect(bookMetadata.chapters).to.deep.equal([
+      { id: 0, start: 0, end: 100, title: '01 Intro' },
+      { id: 1, start: 100, end: 250, title: '02 Middle' },
+      { id: 2, start: 250, end: 300, title: '03 End' }
+    ])
+  })
+
+  it('skips excluded audio files', async () => {
+    const files = [audioFile(1, '01 Intro.mp3', 100), { ...audioFile(2, '02 Middle.mp3', 150), exclude: true }, audioFile(3, '03 End.mp3', 50)]
+    const librarySettings = { metadataPrecedence: ['folderStructure'] }
+    const bookMetadata = await BookScanner.getBookMetadataFromScanData(files, null, libraryItemData, libraryScan, librarySettings)
+    expect(bookMetadata.chapters).to.deep.equal([
+      { id: 0, start: 0, end: 100, title: '01 Intro' },
+      { id: 1, start: 100, end: 150, title: '03 End' }
+    ])
+  })
+
+  it('keeps chapters another metadata source already set', async () => {
+    const savedChapters = [{ id: 0, start: 0, end: 300, title: 'Saved chapter' }]
+    const itemData = { ...libraryItemData, setBookMetadataFromFilenames: (bookMetadata) => (bookMetadata.chapters = savedChapters) }
+    const librarySettings = { metadataPrecedence: ['folderStructure'] }
+    const bookMetadata = await BookScanner.getBookMetadataFromScanData(audioFiles, null, itemData, libraryScan, librarySettings)
+    expect(bookMetadata.chapters).to.deep.equal(savedChapters)
+  })
+
+  it('does not add chapters for a single audio file when the audio file meta tags source is off', async () => {
+    const librarySettings = { metadataPrecedence: ['folderStructure'] }
+    const bookMetadata = await BookScanner.getBookMetadataFromScanData([audioFiles[0]], null, libraryItemData, libraryScan, librarySettings)
+    expect(bookMetadata.chapters).to.deep.equal([])
+  })
+
+  it('leaves chapters to the audio file meta tags source when it is on', async () => {
+    sinon.stub(AudioFileScanner, 'setBookMetadataFromAudioMetaTags').callsFake((bookTitle, files, bookMetadata) => {
+      bookMetadata.chapters = [{ id: 0, start: 0, end: 300, title: 'From tags' }]
+    })
+    const librarySettings = { metadataPrecedence: ['folderStructure', 'audioMetatags'] }
+    const bookMetadata = await BookScanner.getBookMetadataFromScanData(audioFiles, null, libraryItemData, libraryScan, librarySettings)
+    expect(bookMetadata.chapters).to.deep.equal([{ id: 0, start: 0, end: 300, title: 'From tags' }])
   })
 })
