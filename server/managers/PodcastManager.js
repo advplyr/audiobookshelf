@@ -164,6 +164,9 @@ class PodcastManager {
       this.currentDownload.setFinished(true)
       task.setFinished()
     } else {
+      // A partial file left in the folder would be added as an episode by the next library scan
+      await removeFile(this.currentDownload.targetPath)
+
       const taskFailedString = {
         text: 'Failed',
         key: 'MessageTaskFailed'
