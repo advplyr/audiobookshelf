@@ -1,4 +1,5 @@
 const Path = require('path')
+const { randomUUID } = require('node:crypto')
 const Logger = require('../Logger')
 const SocketAuthority = require('../SocketAuthority')
 const Database = require('../Database')
@@ -7,7 +8,8 @@ const Watcher = require('../Watcher')
 const fs = require('../libs/fsExtra')
 
 const { getPodcastFeed } = require('../utils/podcastUtils')
-const { removeFile, downloadFile, sanitizeFilename, filePathToPOSIX, getFileTimestampsWithIno } = require('../utils/fileUtils')
+const fileUtils = require('../utils/fileUtils')
+const { removeFile, sanitizeFilename, filePathToPOSIX, getFileTimestampsWithIno } = fileUtils
 const { levenshteinDistance } = require('../utils/index')
 const opmlParser = require('../utils/parsers/parseOPML')
 const opmlGenerator = require('../utils/generators/opmlGenerator')
@@ -15,6 +17,7 @@ const prober = require('../utils/prober')
 const ffmpegHelpers = require('../utils/ffmpegHelpers')
 
 const TaskManager = require('./TaskManager')
+const Task = require('../objects/Task')
 const CoverManager = require('../managers/CoverManager')
 const NotificationManager = require('../managers/NotificationManager')
 
@@ -22,12 +25,23 @@ const LibraryFile = require('../objects/files/LibraryFile')
 const PodcastEpisodeDownload = require('../objects/PodcastEpisodeDownload')
 const AudioFile = require('../objects/files/AudioFile')
 
+const downloadRetryDelays = [30_000, 120_000, 600_000] // 30 seconds, 2 minutes, 10 minutes
+const retryableStatuses = new Set([408, 429, 500, 502, 503, 504])
+const retryableTransferCodes = new Set(['PODCAST_DOWNLOAD_IDLE', 'ERR_STREAM_PREMATURE_CLOSE', 'ECONNABORTED', 'ECONNRESET', 'ECONNREFUSED', 'ETIMEDOUT', 'EAI_AGAIN', 'EHOSTUNREACH', 'ENETUNREACH', 'EPIPE'])
+
+// compare identities of files created by this attempt
+function sameDownloadFile(actual, expected) {
+  return actual.isFile() && actual.dev === expected.dev && actual.ino === expected.ino && actual.size === expected.size && actual.mtimeNs === expected.mtimeNs
+}
+
 class PodcastManager {
+  // initialize the single slot and its wake timer
   constructor() {
     /** @type {PodcastEpisodeDownload[]} */
     this.downloadQueue = []
     /** @type {PodcastEpisodeDownload} */
     this.currentDownload = null
+    this.downloadWakeTimer = null
 
     this.failedCheckMap = {}
     this.MaxFailedEpisodeChecks = global.MaxFailedEpisodeChecks
@@ -37,18 +51,24 @@ class PodcastManager {
     return this.downloadQueue.filter((d) => d.libraryItemId === libraryItemId)
   }
 
+  // remove waiting work and recheck the next wake
   clearDownloadQueue(libraryItemId = null) {
+    // leave active work untouched
     if (!this.downloadQueue.length) return
 
+    // support both global and item-scoped clear
     if (!libraryItemId) {
       Logger.info(`[PodcastManager] Clearing all downloads in queue (${this.downloadQueue.length})`)
       this.downloadQueue = []
     } else {
-      var itemDownloads = this.getEpisodeDownloadsInQueue(libraryItemId)
+      const itemDownloads = this.getEpisodeDownloadsInQueue(libraryItemId)
       Logger.info(`[PodcastManager] Clearing downloads in queue for item "${libraryItemId}" (${itemDownloads.length})`)
+      // retain entries belonging to other podcasts
       this.downloadQueue = this.downloadQueue.filter((d) => d.libraryItemId !== libraryItemId)
-      SocketAuthority.emitter('episode_download_queue_cleared', libraryItemId)
+      this.emitDownloadEvent('episode_download_queue_cleared', libraryItemId)
     }
+
+    this.pumpDownloadQueue()
   }
 
   /**
@@ -65,147 +85,299 @@ class PodcastManager {
     }
   }
 
-  /**
-   *
-   * @param {PodcastEpisodeDownload} podcastEpisodeDownload
-   * @returns
-   */
-  async startPodcastEpisodeDownload(podcastEpisodeDownload) {
-    if (this.currentDownload) {
-      // Prevent downloading episodes from the same URL for the same library item.
-      // Allow downloading for different library items in case of the same podcast existing in multiple libraries (e.g. different folders)
-      if (this.downloadQueue.some((d) => d.url === podcastEpisodeDownload.url && d.libraryItem.id === podcastEpisodeDownload.libraryItem.id)) {
-        Logger.warn(`[PodcastManager] Episode already in queue: "${this.currentDownload.episodeTitle}"`)
-        return
-      } else if (this.currentDownload.url === podcastEpisodeDownload.url && this.currentDownload.libraryItem.id === podcastEpisodeDownload.libraryItem.id) {
-        Logger.warn(`[PodcastManager] Episode download already in progress for "${podcastEpisodeDownload.episodeTitle}"`)
-        return
-      }
-      this.downloadQueue.push(podcastEpisodeDownload)
-      SocketAuthority.emitter('episode_download_queued', podcastEpisodeDownload.toJSONForClient())
+  // enqueue once across both the active slot and cooling jobs
+  startPodcastEpisodeDownload(download) {
+    // the same url is allowed in distinct library items
+    const matches = (queued) => queued?.url === download.url && queued.libraryItemId === download.libraryItemId
+    // reject duplicates even when the active slot is free
+    if (matches(this.currentDownload) || this.downloadQueue.some(matches)) {
+      Logger.warn(`[PodcastManager] Episode download already scheduled for "${download.episodeTitle}"`)
       return
     }
 
-    const taskData = {
-      libraryId: podcastEpisodeDownload.libraryId,
-      libraryItemId: podcastEpisodeDownload.libraryItemId
+    this.downloadQueue.push(download)
+    const activeAttempt = this.pumpDownloadQueue()
+    // preserve the existing event for work that could not start immediately
+    if (this.downloadQueue.includes(download)) {
+      this.emitDownloadEvent('episode_download_queued', download.toJSONForClient())
     }
-    const taskTitleString = {
-      text: 'Downloading episode',
-      key: 'MessageDownloadingEpisode'
-    }
-    const taskDescriptionString = {
-      text: `Downloading episode "${podcastEpisodeDownload.episodeTitle}".`,
-      key: 'MessageTaskDownloadingEpisodeDescription',
-      subs: [podcastEpisodeDownload.episodeTitle]
-    }
-    const task = TaskManager.createAndAddTask('download-podcast-episode', taskTitleString, taskDescriptionString, false, taskData)
+    return activeAttempt
+  }
 
-    SocketAuthority.emitter('episode_download_started', podcastEpisodeDownload.toJSONForClient())
-    this.currentDownload = podcastEpisodeDownload
+  // dispatch the first ready entry or arm one wake for the earliest retry
+  pumpDownloadQueue() {
+    clearTimeout(this.downloadWakeTimer)
+    this.downloadWakeTimer = null
+    // active work always owns the slot until cleanup finishes
+    if (this.currentDownload) return
 
-    // If this file already exists then append a uuid to the filename
-    //  e.g. "/tagesschau 20 Uhr.mp3" becomes "/tagesschau 20 Uhr (ep_asdfasdf).mp3"
-    //  this handles podcasts where every title is the same (ref https://github.com/advplyr/audiobookshelf/issues/1802)
-    if (await fs.pathExists(this.currentDownload.targetPath)) {
-      this.currentDownload.setAppendRandomId(true)
-    }
-
-    // Ignores all added files to this dir
-    Watcher.addIgnoreDir(this.currentDownload.libraryItem.path)
-    Watcher.ignoreFilePathsDownloading.add(this.currentDownload.targetPath)
-
-    // Make sure podcast library item folder exists
-    if (!(await fs.pathExists(this.currentDownload.libraryItem.path))) {
-      Logger.warn(`[PodcastManager] Podcast episode download: Podcast folder no longer exists at "${this.currentDownload.libraryItem.path}" - Creating it`)
-      await fs.mkdir(this.currentDownload.libraryItem.path)
-    }
-
-    // Download episode and tag it
-    const ffmpegDownloadResponse = await ffmpegHelpers.downloadPodcastEpisode(this.currentDownload).catch((error) => {
-      Logger.error(`[PodcastManager] Podcast Episode download failed`, error)
+    const now = Date.now()
+    let nextWake = Infinity
+    // retain insertion order among eligible entries
+    const index = this.downloadQueue.findIndex((download) => {
+      nextWake = Math.min(nextWake, download.readyAt)
+      return download.readyAt <= now
     })
-    let success = !!ffmpegDownloadResponse?.success
-
-    if (success) {
-      // Attempt to ffprobe and add podcast episode audio file
-      success = await this.scanAddPodcastEpisodeAudioFile()
-      if (!success) {
-        Logger.error(`[PodcastManager] Failed to scan and add podcast episode audio file - removing file`)
-        await fs.remove(this.currentDownload.targetPath)
-      }
+    // claim the slot before any external calls
+    if (index !== -1) {
+      const [download] = this.downloadQueue.splice(index, 1)
+      this.currentDownload = download
+      return this.runDownloadAttempt(download)
     }
 
-    // If failed due to ffmpeg or ffprobe error, retry without tagging
-    // e.g. RSS feed may have incorrect file extension and file type
-    // See https://github.com/advplyr/audiobookshelf/issues/3837
-    // e.g. Ffmpeg may be download the file without streams causing the ffprobe to fail
-    if (!success && !ffmpegDownloadResponse?.isRequestError) {
-      Logger.info(`[PodcastManager] Retrying episode download without tagging`)
-      // Download episode only
-      success = await downloadFile(this.currentDownload.url, this.currentDownload.targetPath)
-        .then(() => true)
-        .catch((error) => {
-          Logger.error(`[PodcastManager] Podcast Episode download failed`, error)
-          return false
-        })
-
-      if (success) {
-        success = await this.scanAddPodcastEpisodeAudioFile()
-        if (!success) {
-          Logger.error(`[PodcastManager] Failed to scan and add podcast episode audio file - removing file`)
-          await fs.remove(this.currentDownload.targetPath)
-        }
-      }
-    }
-
-    if (success) {
-      Logger.info(`[PodcastManager] Successfully downloaded podcast episode "${this.currentDownload.episodeTitle}"`)
-      this.currentDownload.setFinished(true)
-      task.setFinished()
-    } else {
-      const taskFailedString = {
-        text: 'Failed',
-        key: 'MessageTaskFailed'
-      }
-      task.setFailed(taskFailedString)
-      this.currentDownload.setFinished(false)
-    }
-
-    TaskManager.taskFinished(task)
-
-    SocketAuthority.emitter('episode_download_finished', this.currentDownload.toJSONForClient())
-
-    Watcher.removeIgnoreDir(this.currentDownload.libraryItem.path)
-
-    Watcher.ignoreFilePathsDownloading.delete(this.currentDownload.targetPath)
-    this.currentDownload = null
-    if (this.downloadQueue.length) {
-      this.startPodcastEpisodeDownload(this.downloadQueue.shift())
+    // an empty queue has nothing to wake
+    if (Number.isFinite(nextWake)) {
+      // re-read the queue instead of capturing a job that might be cleared
+      const timer = setTimeout(() => {
+        // ignore a replaced wake callback
+        if (this.downloadWakeTimer === timer) this.pumpDownloadQueue()
+      }, nextWake - now)
+      this.downloadWakeTimer = timer
+      timer.unref()
     }
   }
 
-  /**
-   * Scans the downloaded audio file, create the podcast episode, remove oldest episode if necessary
-   * @returns {Promise<boolean>} - Returns true if added
-   */
-  async scanAddPodcastEpisodeAudioFile() {
+  // isolate queue liveness from socket delivery
+  emitDownloadEvent(event, payload) {
+    try {
+      SocketAuthority.emitter(event, payload)
+    } catch (error) {
+      Logger.error(`[PodcastManager] Could not emit ${event}`, error)
+    }
+  }
+
+  // retry only known transient transport failures
+  getDownloadRetryAt(download, error) {
+    const delay = downloadRetryDelays[download.retryCount]
+    // do not requeue local failures or exhausted jobs
+    if (!delay || !error || error.podcastDownloadRetryable === false) return null
+    const status = error.response?.status
+    const retryable = status ? retryableStatuses.has(status) : retryableTransferCodes.has(error.code)
+    return retryable ? Date.now() + delay : null
+  }
+
+  // hold the slot across transfer, registration and resource cleanup
+  async runDownloadAttempt(download) {
+    let task
+    const attempt = { dir: null, ignoringDir: false, stagingDir: null, finalFile: null, episodeInserted: false }
+    let success = false
+    let retryAt = null
+
+    try {
+      download.setStarted()
+      task = new Task()
+      task.setData(
+        'download-podcast-episode',
+        { text: 'Downloading episode', key: 'MessageDownloadingEpisode' },
+        {
+          text: `Downloading episode "${download.episodeTitle}".`,
+          key: 'MessageTaskDownloadingEpisodeDescription',
+          subs: [download.episodeTitle]
+        },
+        false,
+        { libraryId: download.libraryId, libraryItemId: download.libraryItemId }
+      )
+      TaskManager.addTask(task)
+      this.emitDownloadEvent('episode_download_started', download.toJSONForClient())
+
+      const dir = download.libraryItem.path
+      attempt.dir = dir
+      Watcher.addIgnoreDir(dir)
+      attempt.ignoringDir = true
+      // create only this podcast folder, not missing library parents
+      if (!(await fs.pathExists(dir))) {
+        try {
+          await fs.mkdir(dir)
+        } catch (error) {
+          // another operation may have created the folder in the meantime
+          if (error.code !== 'EEXIST') throw error
+        }
+      }
+      attempt.stagingDir = await fs.mkdtemp(Path.join(dir, '.abs-podcast-'))
+
+      let stagedPath = Path.join(attempt.stagingDir, `tagged.${download.fileExtension}`)
+      const tagged = await ffmpegHelpers.downloadPodcastEpisode(download, stagedPath)
+      let audioFile = tagged.success ? await this.probeStagedPodcastAudio(stagedPath) : null
+
+      // request failures bypass the inline compatibility fallback
+      if (tagged.isRequestError) {
+        retryAt = this.getDownloadRetryAt(download, tagged.error)
+      } else if (!audioFile) {
+        // processing errors can still succeed without tagging in this attempt
+        Logger.info('[PodcastManager] Retrying episode download without tagging')
+        stagedPath = Path.join(attempt.stagingDir, `untagged.${download.fileExtension}`)
+        let transferred = false
+        try {
+          await fileUtils.downloadFile(download.url, stagedPath, null, { idleTimeout: fileUtils.getPodcastDownloadIdleTimeout() })
+          transferred = true
+        } catch (error) {
+          retryAt = this.getDownloadRetryAt(download, error)
+          Logger.error(`[PodcastManager] Untagged episode download failed (${error?.response?.status || error?.code || 'unknown'})`)
+        }
+        // never probe a failed transfer's staging file
+        if (transferred) audioFile = await this.probeStagedPodcastAudio(stagedPath)
+      }
+
+      // only verified media can be published and registered
+      if (audioFile) {
+        const libraryItem = await Database.libraryItemModel.getExpandedById(download.libraryItemId)
+        // a deleted podcast no longer has an episode target
+        if (!libraryItem) throw new Error('Podcast library item no longer exists')
+
+        await this.publishPodcastDownload(download, attempt, stagedPath)
+        const libraryFile = new LibraryFile()
+        await libraryFile.setDataFromPath(download.targetPath, download.targetRelPath)
+        audioFile.ino = libraryFile.ino
+        audioFile.metadata = libraryFile.metadata.clone()
+
+        const podcastEpisode = await Database.podcastEpisodeModel.createFromRssPodcastEpisode(download.rssPodcastEpisode, libraryItem.media.id, audioFile)
+        // keep audio once the database row references it
+        attempt.episodeInserted = true
+        await this.finishPodcastEpisodeRegistration(download, libraryItem, libraryFile, podcastEpisode)
+        success = true
+        Logger.info(`[PodcastManager] Successfully downloaded podcast episode "${download.episodeTitle}"`)
+      }
+    } catch (error) {
+      Logger.error('[PodcastManager] Podcast download attempt failed', error)
+    } finally {
+      try {
+        await this.releasePodcastDownloadFiles(attempt)
+      } finally {
+        this.finishPodcastDownloadAttempt(download, task, success, retryAt)
+      }
+    }
+  }
+
+  // validate staged audio before giving it a final library path
+  async probeStagedPodcastAudio(stagedPath) {
     const libraryFile = new LibraryFile()
-    await libraryFile.setDataFromPath(this.currentDownload.targetPath, this.currentDownload.targetRelPath)
+    await libraryFile.setDataFromPath(stagedPath, Path.basename(stagedPath))
+    return this.probeAudioFile(libraryFile)
+  }
 
-    const audioFile = await this.probeAudioFile(libraryFile)
-    if (!audioFile) {
-      return false
+  // expose complete staged audio without replacing another writer's file
+  async publishPodcastDownload(download, attempt, stagedPath) {
+    const stagedFile = await fs.lstat(stagedPath, { bigint: true })
+    // try the usual name first and bound any unexpected collision series
+    for (let collision = 0; collision < 10; collision++) {
+      const path = download.targetPath
+      Watcher.ignoreFilePathsDownloading.add(path)
+      try {
+        // create the final name atomically on the staging volume
+        await fs.link(stagedPath, path)
+      } catch (error) {
+        Watcher.ignoreFilePathsDownloading.delete(path)
+        // fail safely on volumes that cannot link rather than copying or replacing
+        if (error.code !== 'EEXIST') throw new Error('Could not publish podcast audio with an exclusive hard link', { cause: error })
+        download.setAppendRandomId(true, download.appendRandomId ? randomUUID() : download.id)
+        continue
+      }
+
+      attempt.finalFile = { path, identity: stagedFile }
+      return
     }
+    throw new Error('Could not publish podcast audio under a unique name')
+  }
 
-    const libraryItem = await Database.libraryItemModel.getExpandedById(this.currentDownload.libraryItem.id)
-    if (!libraryItem) {
-      Logger.error(`[PodcastManager] Podcast Episode finished but library item was not found ${this.currentDownload.libraryItem.id}`)
-      return false
+  // remove only audio captured from the public path and verified as ours
+  async removeUnregisteredPodcastAudio(finalFile, dir) {
+    let recoveryDir
+    let capturedPath
+    try {
+      const actual = await fs.lstat(finalFile.path, { bigint: true })
+      // leave already-replaced paths alone without moving them
+      if (!sameDownloadFile(actual, finalFile.identity)) return
+      recoveryDir = await fs.mkdtemp(Path.join(dir, '.abs-podcast-recovery-'))
+      const recoveryPath = Path.join(recoveryDir, Path.basename(finalFile.path))
+      await fs.rename(finalFile.path, recoveryPath)
+      capturedPath = recoveryPath
+
+      const captured = await fs.lstat(capturedPath, { bigint: true })
+      // restore a concurrent replacement without overwriting a newer file
+      if (!sameDownloadFile(captured, finalFile.identity)) {
+        // keep unsupported entry types at the recovery path
+        if (!captured.isFile()) throw new Error('Captured replacement is not a regular file')
+        await fs.link(capturedPath, finalFile.path)
+      }
+
+      await fs.unlink(capturedPath)
+      capturedPath = null
+    } catch (error) {
+      // never discard a captured file if restoration or verification failed
+      if (capturedPath) Logger.error(`[PodcastManager] Podcast audio retained for recovery at "${capturedPath}"`, error)
+      else if (error.code !== 'ENOENT') Logger.error('[PodcastManager] Could not remove podcast download target', error)
+    } finally {
+      // remove only an empty recovery directory, separate from attempt staging
+      if (recoveryDir && !capturedPath) {
+        try {
+          await fs.rmdir(recoveryDir)
+        } catch (error) {
+          Logger.error('[PodcastManager] Could not remove empty podcast recovery directory', error)
+        }
+      }
     }
+  }
 
-    const podcastEpisode = await Database.podcastEpisodeModel.createFromRssPodcastEpisode(this.currentDownload.rssPodcastEpisode, libraryItem.media.id, audioFile)
+  // clean attempt-owned paths before releasing watcher exclusions
+  async releasePodcastDownloadFiles(attempt) {
+    const finalFile = attempt.finalFile
+    // pin the original inode until cleanup of the public path finishes
+    if (finalFile && !attempt.episodeInserted) await this.removeUnregisteredPodcastAudio(finalFile, attempt.dir)
 
+    // staging is private even if removal fails
+    if (attempt.stagingDir) {
+      try {
+        await fs.remove(attempt.stagingDir)
+      } catch (error) {
+        Logger.error('[PodcastManager] Could not remove podcast download staging directory', error)
+      }
+    }
+    // stop ignoring a final path once file cleanup is done
+    if (finalFile) Watcher.ignoreFilePathsDownloading.delete(finalFile.path)
+
+    // keep the watcher's normal post-download grace
+    if (attempt.ignoringDir) {
+      try {
+        Watcher.removeIgnoreDir(attempt.dir)
+      } catch (error) {
+        Logger.error('[PodcastManager] Could not release podcast folder watcher exclusion', error)
+      }
+    }
+  }
+
+  // report one attempt outcome and keep the queue moving
+  finishPodcastDownloadAttempt(download, task, success, retryAt) {
+    const retrying = !success && retryAt !== null
+    try {
+      // an interim failure only removes the active row
+      if (!retrying) download.setFinished(success)
+      // the task manager hides a completed nonfailed attempt
+      if (task) {
+        try {
+          // only terminal failures show the failed task
+          if (success || retrying) task.setFinished()
+          else task.setFailed({ text: 'Failed', key: 'MessageTaskFailed' })
+          TaskManager.taskFinished(task)
+        } catch (error) {
+          Logger.error('[PodcastManager] Could not report podcast download task', error)
+        }
+      }
+      this.emitDownloadEvent('episode_download_finished', download.toJSONForClient())
+    } finally {
+      this.currentDownload = null
+      // append the same job only after the active row was removed
+      if (retrying) {
+        download.scheduleRetry(retryAt)
+        this.downloadQueue.push(download)
+        Logger.info(`[PodcastManager] Queued podcast retry ${download.retryCount}/${downloadRetryDelays.length} (delay ${Math.max(0, retryAt - Date.now())} ms)`)
+        this.emitDownloadEvent('episode_download_queued', download.toJSONForClient())
+      }
+      this.pumpDownloadQueue()
+    }
+  }
+
+  // update the library after the episode insert succeeds
+  async finishPodcastEpisodeRegistration(download, libraryItem, libraryFile, podcastEpisode) {
     libraryItem.libraryFiles.push(libraryFile.toJSON())
     // Re-calculating library item size because this wasnt being updated properly for podcasts in v2.20.0 and below
     let libraryItemSize = 0
@@ -219,7 +391,8 @@ class PodcastManager {
 
     libraryItem.media.podcastEpisodes.push(podcastEpisode)
 
-    if (this.currentDownload.isAutoDownload) {
+    // retention and notifications apply only to automatic downloads
+    if (download.isAutoDownload) {
       // Check setting maxEpisodesToKeep and remove episode if necessary
       const numEpisodesWithPubDate = libraryItem.media.podcastEpisodes.filter((ep) => !!ep.publishedAt).length
       if (libraryItem.media.maxEpisodesToKeep && numEpisodesWithPubDate > libraryItem.media.maxEpisodesToKeep) {
@@ -255,12 +428,13 @@ class PodcastManager {
     podcastEpisodeExpanded.libraryItem = libraryItem.toOldJSONExpanded()
     SocketAuthority.emitter('episode_added', podcastEpisodeExpanded)
 
-    if (this.currentDownload.isAutoDownload) {
-      // Notifications only for auto downloaded episodes
-      NotificationManager.onPodcastEpisodeDownloaded(libraryItem, podcastEpisode)
+    // notify only for automatic downloads
+    if (download.isAutoDownload) {
+      // notification delivery must not hold the download slot
+      void NotificationManager.onPodcastEpisodeDownloaded(libraryItem, podcastEpisode).catch((error) => {
+        Logger.error('[PodcastManager] Could not send podcast download notification', error)
+      })
     }
-
-    return true
   }
 
   /**

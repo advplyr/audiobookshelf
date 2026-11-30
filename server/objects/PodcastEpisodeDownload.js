@@ -4,6 +4,7 @@ const { sanitizeFilename, filePathToPOSIX } = require('../utils/fileUtils')
 const globals = require('../utils/globals')
 
 class PodcastEpisodeDownload {
+  // initialize the logical job and its retry budget
   constructor() {
     this.id = null
     /** @type {import('../utils/podcastUtils').RssPodcastEpisode} */
@@ -25,6 +26,8 @@ class PodcastEpisodeDownload {
     this.startedAt = null
     this.createdAt = null
     this.finishedAt = null
+    this.retryCount = 0
+    this.readyAt = 0
   }
 
   toJSONForClient() {
@@ -83,18 +86,20 @@ class PodcastEpisodeDownload {
   /**
    * @param {string} title
    */
-  getSanitizedFilename(title) {
-    const appendage = this.appendRandomId ? ` (${this.id})` : ''
+  // keep final names compatible while permitting a fresh collision suffix
+  getSanitizedFilename(title, filenameId = this.id) {
+    const appendage = this.appendRandomId ? ` (${filenameId})` : ''
     const filename = `${title.trim()}${appendage}.${this.fileExtension}`
-    return sanitizeFilename(filename)
+    return sanitizeFilename(filename, undefined, appendage)
   }
 
   /**
    * @param {boolean} appendRandomId
    */
-  setAppendRandomId(appendRandomId) {
+  // apply a suffix without changing the queue identity
+  setAppendRandomId(appendRandomId, filenameId = this.id) {
     this.appendRandomId = appendRandomId
-    this.targetFilename = this.getSanitizedFilename(this.rssPodcastEpisode.title || '')
+    this.targetFilename = this.getSanitizedFilename(this.rssPodcastEpisode.title || '', filenameId)
   }
 
   /**
@@ -122,6 +127,18 @@ class PodcastEpisodeDownload {
     this.isAutoDownload = isAutoDownload
     this.createdAt = Date.now()
     this.libraryId = libraryId
+  }
+
+  // record the current attempt's start
+  setStarted() {
+    this.startedAt = Date.now()
+  }
+
+  // keep a requeued job nonterminal while it waits
+  scheduleRetry(readyAt) {
+    this.retryCount++
+    this.readyAt = readyAt
+    this.startedAt = null
   }
 
   setFinished(success) {

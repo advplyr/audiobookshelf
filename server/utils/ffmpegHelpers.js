@@ -5,7 +5,7 @@ const ffmpgegUtils = require('../libs/fluentFfmpeg/utils')
 const fs = require('../libs/fsExtra')
 const Path = require('path')
 const Logger = require('../Logger')
-const { filePathToPOSIX, copyToExisting } = require('./fileUtils')
+const { filePathToPOSIX, copyToExisting, getPodcastDownloadIdleTimeout, getDownloadResponseBody } = require('./fileUtils')
 
 function escapeSingleQuotes(path) {
   // A ' within a quoted string is escaped with '\'' in ffmpeg (see https://www.ffmpeg.org/ffmpeg-utils.html#Quoting-and-escaping)
@@ -98,138 +98,446 @@ async function resizeImage(filePath, outputPath, width, height) {
 module.exports.resizeImage = resizeImage
 
 /**
- * Download podcast episode
- * Uses SSRF filter to prevent internal URLs
+ * create a typed response-body failure.
+ *
+ * @param {string} message
+ * @param {string} code
+ * @returns {Error & { code: string }}
+ */
+function createPodcastBodyError(message, code) {
+  const error = new Error(message)
+  error.code = code
+  return error
+}
+
+/**
+ * configure podcast metadata without starting ffmpeg.
+ *
+ * @param {import('../libs/fluentFfmpeg/index').FfmpegCommand} ffmpeg
+ * @param {import('../objects/PodcastEpisodeDownload')} podcastEpisodeDownload
+ * @param {string} outputPath
+ */
+function configurePodcastFfmpeg(ffmpeg, podcastEpisodeDownload, outputPath) {
+  ffmpeg.addOption('-loglevel debug')
+  ffmpeg.outputOptions('-c:a', 'copy', '-map', '0:a', '-metadata', 'podcast=1')
+
+  /** @type {import('../models/Podcast')} */
+  const podcast = podcastEpisodeDownload.libraryItem.media
+  const podcastEpisode = podcastEpisodeDownload.rssPodcastEpisode
+  const taggings = {
+    album: podcast.title,
+    'album-sort': podcast.title,
+    artist: podcast.author,
+    'artist-sort': podcast.author,
+    comment: podcastEpisode.description,
+    subtitle: podcastEpisode.subtitle,
+    disc: podcastEpisode.season,
+    genre: podcast.genres.length ? podcast.genres.join(';') : null,
+    language: podcast.language,
+    MVNM: podcast.title,
+    MVIN: podcastEpisode.episode,
+    track: podcastEpisode.episode,
+    'series-part': podcastEpisode.episode,
+    title: podcastEpisode.title,
+    'title-sort': podcastEpisode.title,
+    year: podcastEpisodeDownload.pubYear,
+    date: podcastEpisode.pubDate,
+    releasedate: podcastEpisode.pubDate,
+    'itunes-id': podcast.itunesId,
+    'podcast-type': podcast.podcastType,
+    'episode-type': podcastEpisode.episodeType
+  }
+
+  // add each non-empty metadata value
+  for (const tag in taggings) {
+    // skip metadata that ffmpeg cannot use
+    if (taggings[tag]) {
+      // cap unexpectedly large feed metadata
+      if (taggings[tag].length > 10000) {
+        Logger.warn(`[ffmpegHelpers] Episode download tag "${tag}" is too long (${taggings[tag].length} characters) - trimming it down`)
+        taggings[tag] = taggings[tag].slice(0, 10000)
+      }
+      ffmpeg.addOption('-metadata', `${tag}=${taggings[tag]}`)
+    }
+  }
+
+  ffmpeg.addOutput(outputPath)
+}
+
+/**
+ * destroy an unused response body and wait for its resource closure.
+ *
+ * @param {import('stream').Readable} inputStream
+ * @returns {Promise<void>}
+ */
+function closePodcastInputStream(inputStream) {
+  return new Promise((resolve) => {
+    // return immediately when teardown already completed
+    if (inputStream.closed) {
+      resolve()
+      return
+    }
+
+    // handle a source error that arrives during disposal
+    const ignoreError = () => {}
+    inputStream.on('error', ignoreError)
+    // finish only after listeners can be removed
+    inputStream.once('close', () => {
+      inputStream.removeListener('error', ignoreError)
+      resolve()
+    })
+
+    // request teardown only once
+    if (!inputStream.destroyed) {
+      inputStream.destroy()
+    }
+  })
+}
+
+/**
+ * run one tagged podcast transfer and wait for ffmpeg resource closure.
  *
  * @param {import('../objects/PodcastEpisodeDownload')} podcastEpisodeDownload
- * @returns {Promise<{success: boolean, isRequestError?: boolean}>}
+ * @param {import('stream').Readable} inputStream
+ * @param {string} outputPath
+ * @param {{ commandFactory?: Function, clock?: { setTimeout: Function, clearTimeout: Function, queueMicrotask?: Function }, idleTimeout?: number }} [options]
+ * @returns {Promise<{success: boolean, isRequestError?: boolean, error?: Error}>}
  */
-module.exports.downloadPodcastEpisode = (podcastEpisodeDownload) => {
-  return new Promise(async (resolve) => {
-    // Some podcasts fail due to user agent strings
-    // See: https://github.com/advplyr/audiobookshelf/issues/3246 (requires iTMS user agent)
-    // See: https://github.com/advplyr/audiobookshelf/issues/4401 (requires no iTMS user agent)
-    const userAgents = ['audiobookshelf (+https://audiobookshelf.org; like iTMS)', 'audiobookshelf (+https://audiobookshelf.org)']
+async function runPodcastFfmpeg(podcastEpisodeDownload, inputStream, outputPath, options = {}) {
+  const commandFactory = options.commandFactory || Ffmpeg
+  const clock = options.clock || globalThis
+  const idleTimeout = options.idleTimeout || getPodcastDownloadIdleTimeout()
+  const stderrLines = []
+  const finalSizeInBytes = Number(podcastEpisodeDownload.rssPodcastEpisode.enclosure?.length || 0)
+  /** @type {import('../libs/fluentFfmpeg/index').FfmpegCommand} */
+  let ffmpeg
 
-    let response = null
-    let lastError = null
+  // close the body when command construction or configuration fails
+  try {
+    ffmpeg = commandFactory(inputStream)
+    ffmpeg.trackChildProcesses?.()
+    configurePodcastFfmpeg(ffmpeg, podcastEpisodeDownload, outputPath)
+  } catch {
+    await closePodcastInputStream(inputStream)
+    return { success: false }
+  }
 
-    for (const userAgent of userAgents) {
-      try {
-        response = await axios({
-          url: podcastEpisodeDownload.url,
-          method: 'GET',
-          responseType: 'stream',
-          headers: {
-            Accept: '*/*',
-            'User-Agent': userAgent
-          },
-          timeout: global.PodcastDownloadTimeout,
-          httpAgent: global.DisableSsrfRequestFilter?.(podcastEpisodeDownload.url) ? null : ssrfFilter(podcastEpisodeDownload.url),
-          httpsAgent: global.DisableSsrfRequestFilter?.(podcastEpisodeDownload.url) ? null : ssrfFilter(podcastEpisodeDownload.url)
-        })
+  // coordinate response and child resource ownership in one promise
+  return new Promise((resolve) => {
+    let idleTimer = null
+    let bodyEnded = !!inputStream.readableEnded
+    let bodyClosed = !!inputStream.closed
+    let bodyFailure = null
+    let intentionalBodyClose = false
+    let processStarted = false
+    let processClosed = false
+    let pendingResult = null
+    let settled = false
+    let progressListenerAttached = false
+    let lastProgressTargetSize = null
+    let lastProgressTimemark = null
 
-        Logger.debug(`[ffmpegHelpers] Successfully connected with User-Agent: ${userAgent}`)
-        break
-      } catch (error) {
-        lastError = error
-        Logger.warn(`[ffmpegHelpers] Failed to download podcast episode with User-Agent "${userAgent}" for url "${podcastEpisodeDownload.url}"`, error.message)
-
-        // If this is the last attempt, log the full error
-        if (userAgent === userAgents[userAgents.length - 1]) {
-          Logger.error(`[ffmpegHelpers] All User-Agent attempts failed for url "${podcastEpisodeDownload.url}"`, lastError)
-        }
+    // clear the active no-progress timer
+    const clearIdleTimer = () => {
+      // skip empty timer cleanup
+      if (idleTimer) {
+        clock.clearTimeout(idleTimer)
+        idleTimer = null
       }
     }
 
-    if (!response) {
-      return resolve({
-        success: false,
-        isRequestError: true
-      })
+    // remove lifecycle listeners after settlement
+    const cleanup = () => {
+      clearIdleTimer()
+      inputStream.removeListener('error', onBodyError)
+      inputStream.removeListener('aborted', onBodyAborted)
+      inputStream.removeListener('end', onBodyEnd)
+      inputStream.removeListener('close', onBodyClose)
+      inputStream.removeListener('data', resetIdleTimer)
     }
 
-    /** @type {import('../libs/fluentFfmpeg/index').FfmpegCommand} */
-    const ffmpeg = Ffmpeg(response.data)
-    ffmpeg.addOption('-loglevel debug') // Debug logs printed on error
-    ffmpeg.outputOptions('-c:a', 'copy', '-map', '0:a', '-metadata', 'podcast=1')
-
-    /** @type {import('../models/Podcast')} */
-    const podcast = podcastEpisodeDownload.libraryItem.media
-    const podcastEpisode = podcastEpisodeDownload.rssPodcastEpisode
-    const finalSizeInBytes = Number(podcastEpisode.enclosure?.length || 0)
-
-    const taggings = {
-      album: podcast.title,
-      'album-sort': podcast.title,
-      artist: podcast.author,
-      'artist-sort': podcast.author,
-      comment: podcastEpisode.description,
-      subtitle: podcastEpisode.subtitle,
-      disc: podcastEpisode.season,
-      genre: podcast.genres.length ? podcast.genres.join(';') : null,
-      language: podcast.language,
-      MVNM: podcast.title,
-      MVIN: podcastEpisode.episode,
-      track: podcastEpisode.episode,
-      'series-part': podcastEpisode.episode,
-      title: podcastEpisode.title,
-      'title-sort': podcastEpisode.title,
-      year: podcastEpisodeDownload.pubYear,
-      date: podcastEpisode.pubDate,
-      releasedate: podcastEpisode.pubDate,
-      'itunes-id': podcast.itunesId,
-      'podcast-type': podcast.podcastType,
-      'episode-type': podcastEpisode.episodeType
-    }
-
-    for (const tag in taggings) {
-      if (taggings[tag]) {
-        if (taggings[tag].length > 10000) {
-          Logger.warn(`[ffmpegHelpers] Episode download tag "${tag}" is too long (${taggings[tag].length} characters) - trimming it down`)
-          taggings[tag] = taggings[tag].slice(0, 10000)
-        }
-        ffmpeg.addOption('-metadata', `${tag}=${taggings[tag]}`)
+    // resolve only after an owned child process has closed
+    const finish = (result) => {
+      // ignore duplicate terminal signals
+      if (settled) {
+        return
       }
+
+      // retain the result until the body and ffmpeg release their resources
+      if (!bodyClosed || (processStarted && !processClosed) || ffmpeg.hasOpenChildren?.()) {
+        pendingResult = result
+        return
+      }
+
+      settled = true
+      cleanup()
+      resolve(result)
     }
 
-    ffmpeg.addOutput(podcastEpisodeDownload.targetPath)
+    // release a result retained during process teardown
+    const finishPendingResult = () => {
+      // wait for the public terminal event to classify the result
+      if (!pendingResult) {
+        return
+      }
 
-    const stderrLines = []
+      const result = pendingResult
+      pendingResult = null
+      finish(result)
+    }
+
+    // cancel the response body and its ffmpeg consumer
+    const failBody = (error) => {
+      // preserve the first transport failure
+      if (!bodyFailure) {
+        bodyFailure = error
+      }
+
+      clearIdleTimer()
+      ffmpeg.cancel()
+
+      // close the response body when it remains open
+      if (!inputStream.destroyed) {
+        inputStream.destroy(bodyFailure)
+      }
+
+      finish({ success: false, isRequestError: true, error: bodyFailure })
+    }
+
+    // restart the response-body inactivity timer
+    const resetIdleTimer = () => {
+      clearIdleTimer()
+
+      // stop timing after failure or child closure
+      if (bodyFailure || processClosed) {
+        return
+      }
+
+      // expire a silent response body
+      idleTimer = clock.setTimeout(() => {
+        failBody(createPodcastBodyError(`Podcast download made no progress for ${idleTimeout}ms`, 'PODCAST_DOWNLOAD_IDLE'))
+      }, idleTimeout)
+    }
+
+    // classify source errors as retryable request failures
+    function onBodyError(error) {
+      failBody(error)
+    }
+
+    // classify HTTP response aborts as premature closure
+    function onBodyAborted() {
+      failBody(createPodcastBodyError('Podcast response aborted before completion', 'ERR_STREAM_PREMATURE_CLOSE'))
+    }
+
+    // mark clean source completion
+    function onBodyEnd() {
+      bodyEnded = true
+    }
+
+    // catch silent premature source closure
+    function onBodyClose() {
+      bodyClosed = true
+
+      // ignore deliberate cleanup and completed response bodies
+      if (!intentionalBodyClose && !bodyEnded && !inputStream.readableEnded && !bodyFailure) {
+        failBody(createPodcastBodyError('Podcast response closed before completion', 'ERR_STREAM_PREMATURE_CLOSE'))
+      }
+
+      finishPendingResult()
+    }
+
+    inputStream.on('error', onBodyError)
+    inputStream.on('aborted', onBodyAborted)
+    inputStream.on('end', onBodyEnd)
+    inputStream.on('close', onBodyClose)
+
+    // collect bounded ffmpeg diagnostics
     ffmpeg.on('stderr', (stderrLine) => {
+      // retain only string diagnostics
       if (typeof stderrLine === 'string') {
+        // retain only the most recent diagnostics
+        if (stderrLines.length === 100) stderrLines.shift()
         stderrLines.push(stderrLine)
       }
     })
+    // record child ownership before tracking source progress
     ffmpeg.on('start', (cmd) => {
+      processStarted = true
       Logger.debug(`[FfmpegHelpers] downloadPodcastEpisode: Cmd: ${cmd}`)
-    })
-    ffmpeg.on('error', (err) => {
-      Logger.error(`[FfmpegHelpers] downloadPodcastEpisode: Error ${err}`)
-      if (stderrLines.length) {
-        Logger.error(`Full stderr dump for episode url "${podcastEpisodeDownload.url}": ${stderrLines.join('\n')}`)
+
+      // attach progress tracking after the wrapper establishes its pipe
+      const attachProgressListener = () => {
+        // avoid duplicate flow listeners
+        if (!progressListenerAttached) {
+          progressListenerAttached = true
+          inputStream.on('data', resetIdleTimer)
+        }
       }
-      resolve({
-        success: false
-      })
+      const defer = clock.queueMicrotask || globalThis.queueMicrotask
+      defer.call(clock, attachProgressListener)
+
+      // honor a body failure that occurred while ffmpeg prepared
+      if (bodyFailure) {
+        ffmpeg.cancel()
+      }
     })
+    ffmpeg.on('childrenClosed', finishPendingResult)
+    // release the main child side of the attempt
+    ffmpeg.on('processClose', () => {
+      processClosed = true
+      clearIdleTimer()
+      finishPendingResult()
+    })
+    // classify public ffmpeg errors after preserving source causes
+    ffmpeg.on('error', (err) => {
+      const sourceError = bodyFailure || err.inputStreamError || null
+      Logger.error(`[FfmpegHelpers] downloadPodcastEpisode: Error ${err}`)
+
+      // include captured ffmpeg diagnostics
+      if (stderrLines.length) {
+        Logger.error(`Recent stderr for podcast episode: ${stderrLines.join('\n')}`)
+      }
+
+      // close a still-open body after a processing failure
+      if (!sourceError && !inputStream.destroyed) {
+        intentionalBodyClose = true
+        inputStream.destroy()
+      }
+
+      // expose only transport failures to queue retry classification
+      if (sourceError) {
+        finish({ success: false, isRequestError: true, error: sourceError })
+      } else {
+        finish({ success: false })
+      }
+    })
+    // report approximate transfer progress
     ffmpeg.on('progress', (progress) => {
       let progressPercent = 0
+      const progressTargetSize = Number(progress?.targetSize)
+      const progressTimemark = progress?.timemark || null
+      const targetSizeAdvanced = Number.isFinite(progressTargetSize) && (lastProgressTargetSize === null || progressTargetSize > lastProgressTargetSize)
+      const timemarkAdvanced = progressTimemark !== null && progressTimemark !== lastProgressTimemark
+
+      // extend the watchdog only for a changed progress mark
+      if (targetSizeAdvanced || timemarkAdvanced) {
+        // retain a valid output size
+        if (Number.isFinite(progressTargetSize)) {
+          lastProgressTargetSize = progressTargetSize
+        }
+        // retain a reported media time
+        if (progressTimemark !== null) {
+          lastProgressTimemark = progressTimemark
+        }
+        resetIdleTimer()
+      }
+
+      // estimate progress when the feed supplies a final size
       if (finalSizeInBytes && progress.targetSize && !isNaN(progress.targetSize)) {
         const finalSizeInKb = Math.floor(finalSizeInBytes / 1000)
         progressPercent = Math.min(1, progress.targetSize / finalSizeInKb) * 100
       }
-      Logger.debug(`[FfmpegHelpers] downloadPodcastEpisode: Progress estimate ${progressPercent.toFixed(0)}% (${progress?.targetSize || 'N/A'} KB) for "${podcastEpisodeDownload.url}"`)
+      Logger.debug(`[FfmpegHelpers] downloadPodcastEpisode: Progress estimate ${progressPercent.toFixed(0)}% (${progress?.targetSize || 'N/A'} KB)`)
     })
+    // complete only after the response body reached its end
     ffmpeg.on('end', () => {
+      // keep an existing failure when child completion races cancellation
+      if (bodyFailure) {
+        finish({ success: false, isRequestError: true, error: bodyFailure })
+        return
+      }
+      // reject a child that stopped before consuming the response body
+      if (!bodyEnded && !inputStream.readableEnded) {
+        const error = createPodcastBodyError('Podcast response ended before completion', 'ERR_STREAM_PREMATURE_CLOSE')
+        failBody(error)
+        finish({ success: false, isRequestError: true, error })
+        return
+      }
+
       Logger.debug(`[FfmpegHelpers] downloadPodcastEpisode: Complete`)
-      resolve({
-        success: true
-      })
+      finish({ success: true })
     })
-    ffmpeg.run()
+
+    resetIdleTimer()
+
+    // convert synchronous command setup failures to a normal result
+    try {
+      ffmpeg.run()
+    } catch (error) {
+      intentionalBodyClose = true
+      // close a response body that ffmpeg never consumed
+      if (!inputStream.destroyed) {
+        inputStream.destroy()
+      }
+      finish({ success: false })
+    }
   })
 }
+module.exports.runPodcastFfmpeg = runPodcastFfmpeg
+
+/**
+ * download and tag one podcast episode.
+ *
+ * @param {import('../objects/PodcastEpisodeDownload')} podcastEpisodeDownload
+ * @param {string} [outputPath=podcastEpisodeDownload.targetPath]
+ * @returns {Promise<{success: boolean, isRequestError?: boolean, error?: Error}>}
+ */
+async function downloadPodcastEpisode(podcastEpisodeDownload, outputPath = podcastEpisodeDownload.targetPath) {
+  // some podcasts fail due to user agent strings
+  // see: https://github.com/advplyr/audiobookshelf/issues/3246 (requires iTMS user agent)
+  // see: https://github.com/advplyr/audiobookshelf/issues/4401 (requires no iTMS user agent)
+  const userAgents = ['audiobookshelf (+https://audiobookshelf.org; like iTMS)', 'audiobookshelf (+https://audiobookshelf.org)']
+  let response = null
+  let lastError = null
+
+  // try both known compatible podcast user agents
+  for (const userAgent of userAgents) {
+    try {
+      response = await axios({
+        url: podcastEpisodeDownload.url,
+        method: 'GET',
+        responseType: 'stream',
+        decompress: false,
+        headers: {
+          Accept: '*/*',
+          'User-Agent': userAgent
+        },
+        timeout: global.PodcastDownloadTimeout,
+        httpAgent: global.DisableSsrfRequestFilter?.(podcastEpisodeDownload.url) ? null : ssrfFilter(podcastEpisodeDownload.url),
+        httpsAgent: global.DisableSsrfRequestFilter?.(podcastEpisodeDownload.url) ? null : ssrfFilter(podcastEpisodeDownload.url)
+      })
+
+      Logger.debug(`[ffmpegHelpers] Successfully connected with User-Agent: ${userAgent}`)
+      break
+    } catch (error) {
+      lastError = error
+      Logger.warn(`[ffmpegHelpers] Podcast request failed with User-Agent "${userAgent}" (${error.response?.status || error.code || 'unknown'})`)
+
+      const rejectedBody = error.response?.data
+      // dispose streaming error responses resolved by the adapter
+      if (rejectedBody?.destroy) {
+        await closePodcastInputStream(rejectedBody)
+      }
+
+      // log the final connection failure with its cause
+      if (userAgent === userAgents[userAgents.length - 1]) {
+        Logger.error('[ffmpegHelpers] All podcast User-Agent requests failed')
+      }
+    }
+  }
+
+  // return the raw request error for retry classification
+  if (!response) {
+    return {
+      success: false,
+      isRequestError: true,
+      error: lastError
+    }
+  }
+
+  return runPodcastFfmpeg(podcastEpisodeDownload, getDownloadResponseBody(response), outputPath)
+}
+module.exports.downloadPodcastEpisode = downloadPodcastEpisode
 
 /**
  * Generates ffmetadata file content from the provided metadata object and chapters array.

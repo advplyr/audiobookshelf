@@ -464,6 +464,25 @@ declare namespace Ffmpeg {
          */
         on(event: "end", listener: (filenames: string[] | string | null, stderr: string | null) => void): this;
 
+        /**
+         * emitted after the spawned process and its stdio have closed.
+         */
+        on(event: "processClose", listener: (code: number | null, signal: string | null) => void): this;
+
+        /** emitted when the last tracked child has closed */
+        on(event: "childrenClosed", listener: () => void): this;
+
+        /** track children started during capability checks and processing */
+        trackChildProcesses(): void;
+
+        /** report whether any tracked child has not yet closed */
+        hasOpenChildren(): boolean;
+
+        /**
+         * cancel a spawned process or remember cancellation while it is preparing.
+         */
+        cancel(signal?: string): this;
+
         // recipes
         saveToFile(output: string): FfmpegCommand;
         save(output: string): FfmpegCommand;

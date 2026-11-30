@@ -85,6 +85,16 @@ module.exports = function (proto) {
    * @param {String|null} stderr ffmpeg stderr
    */
 
+  /**
+   * emitted after the spawned ffmpeg process and its stdio have closed.
+   *
+   * this differs from the error event, which may be emitted before a process
+   * killed for an input stream error has released its output file.
+   *
+   * @event FfmpegCommand#processClose
+   * @param {Number|null} code process exit code
+   * @param {String|null} signal process exit signal
+   */
 
   /**
    * Spawn an ffmpeg process
@@ -108,7 +118,9 @@ module.exports = function (proto) {
    * @param {Function} endCB callback called with error (if applicable) and stdout/stderr ring buffers when process finished
    * @private
    */
+  // use the same cancellation boundary for probes and the main process
   proto._spawnFfmpeg = function (args, options, processCB, endCB) {
+    var self = this;
     // Enable omitting options
     if (typeof options === 'function') {
       endCB = processCB;
@@ -138,14 +150,31 @@ module.exports = function (proto) {
         command = 'nice';
       }
 
+      // stop after asynchronous path lookup but before the actual spawn
+      if (self._cancelSignal) {
+        var cancelError = new Error('ffmpeg canceled before spawn');
+        cancelError.code = 'FFMPEG_CANCELED';
+        return endCB(cancelError, utils.linesRing(maxLines), utils.linesRing(maxLines));
+      }
+
       var stdoutRing = utils.linesRing(maxLines);
       var stdoutClosed = false;
 
       var stderrRing = utils.linesRing(maxLines);
       var stderrClosed = false;
 
-      // Spawn process
       var ffmpegProc = spawn(command, args, options);
+      var tracked = self._trackedChildren;
+      // opt in only for commands that wait for capability probes to close
+      if (tracked) {
+        tracked.add(ffmpegProc);
+        // notify the owner when all actual children have closed
+        ffmpegProc.once('close', function () {
+          tracked.delete(ffmpegProc);
+          // another probe may have started before this one closed
+          if (!tracked.size) self.emit('childrenClosed');
+        });
+      }
 
       if (ffmpegProc.stderr) {
         ffmpegProc.stderr.setEncoding('utf8');
@@ -342,9 +371,12 @@ module.exports = function (proto) {
         cb(null, args);
       },
 
-      // Add "-strict experimental" option where needed
+      // add experimental flags only when the encoder lookup succeeds
       function (args, cb) {
+        // propagate failure if a cold capability probe was canceled
         self.availableEncoders(function (err, encoders) {
+          // no encoder list is available on failure
+          if (err) return cb(err);
           for (var i = 0; i < args.length; i++) {
             if (args[i] === '-acodec' || args[i] === '-vcodec') {
               i++;
@@ -425,6 +457,14 @@ module.exports = function (proto) {
       }
 
       self._prepare(function (err, args) {
+        // stop a canceled command before it can create its output
+        if (self._cancelSignal) {
+          var cancelError = new Error('ffmpeg canceled before spawn');
+          cancelError.code = 'FFMPEG_CANCELED';
+          return emitEnd(cancelError);
+        }
+
+        // report normal preparation failures
         if (err) {
           return emitEnd(err);
         }
@@ -441,7 +481,19 @@ module.exports = function (proto) {
 
           function processCB(ffmpegProc, stdoutRing, stderrRing) {
             self.ffmpegProc = ffmpegProc;
+
+            // expose actual child closure after stdio release
+            ffmpegProc.once('close', function (code, signal) {
+              self.emit('processClose', code, signal);
+            });
+
             self.emit('start', 'ffmpeg ' + args.join(' '));
+
+            // honor cancellation requested while ffmpeg was preparing
+            if (self._cancelSignal) {
+              ffmpegProc.kill(self._cancelSignal);
+              return;
+            }
 
             // Pipe input stream if any
             if (inputStream) {
@@ -633,6 +685,41 @@ module.exports = function (proto) {
           }
         });
       }
+    }
+
+    return this;
+  };
+
+
+  // opt in to tracking children spawned during command preparation
+  proto.trackChildProcesses = function () {
+    this._trackedChildren = new Set();
+  };
+
+  // include capability probes that did not start the main command
+  proto.hasOpenChildren = function () {
+    return !!this._trackedChildren?.size;
+  };
+
+  /**
+   * cancel a current or preparing ffmpeg process.
+   *
+   * @method FfmpegCommand#cancel
+   * @category Processing
+   *
+   * @param {String} [signal=SIGKILL] signal name
+   * @return FfmpegCommand
+   */
+  // stop active children and prevent spawns still awaiting path lookup
+  proto.cancel = function (signal) {
+    this._cancelSignal = signal || 'SIGKILL';
+
+    // kill tracked preparation and main children without dropping the close barrier
+    if (this._trackedChildren) {
+      // keep each child tracked until its close event
+      for (const child of this._trackedChildren) child.kill(this._cancelSignal);
+    } else if (this.ffmpegProc) {
+      this.ffmpegProc.kill(this._cancelSignal);
     }
 
     return this;

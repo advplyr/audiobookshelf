@@ -3,8 +3,11 @@ const sinon = require('sinon')
 const fileUtils = require('../../../server/utils/fileUtils')
 const fs = require('../../../server/libs/fsExtra')
 const EventEmitter = require('events')
+const { PassThrough } = require('stream')
+const { setImmediate: waitForImmediate } = require('timers/promises')
+const Ffmpeg = require('../../../server/libs/fluentFfmpeg')
 
-const { generateFFMetadata, addCoverAndMetadataToFile } = require('../../../server/utils/ffmpegHelpers')
+const { generateFFMetadata, addCoverAndMetadataToFile, runPodcastFfmpeg } = require('../../../server/utils/ffmpegHelpers')
 
 global.isWin = process.platform === 'win32'
 
@@ -245,5 +248,318 @@ describe('addCoverAndMetadataToFile', () => {
 
     // Restore the stub
     sinon.restore()
+  })
+})
+
+describe('runPodcastFfmpeg', () => {
+  /**
+   * build the podcast fields used by the tagged transfer.
+   *
+   * @returns {Object}
+   */
+  function createPodcastDownload() {
+    return {
+      url: 'https://example.com/episode.mp3',
+      pubYear: 2026,
+      libraryItem: {
+        media: {
+          title: 'Podcast',
+          author: 'Author',
+          genres: ['Technology'],
+          language: 'en',
+          itunesId: '123',
+          podcastType: 'episodic'
+        }
+      },
+      rssPodcastEpisode: {
+        title: 'Episode',
+        description: 'Description',
+        subtitle: 'Subtitle',
+        season: '1',
+        episode: '2',
+        pubDate: '2026-11-30',
+        episodeType: 'full',
+        enclosure: {
+          length: 1024
+        }
+      }
+    }
+  }
+
+  /**
+   * build a controllable command with the fluent methods under test.
+   *
+   * @param {PassThrough} source
+   * @param {{ autoStart?: boolean }} [options]
+   * @returns {EventEmitter & Record<string, sinon.SinonStub|Function>}
+   */
+  function createPodcastCommand(source, { autoStart = true } = {}) {
+    const command = new EventEmitter()
+    command.addOption = sinon.stub().returns(command)
+    command.outputOptions = sinon.stub().returns(command)
+    command.addOutput = sinon.stub().returns(command)
+    command.cancel = sinon.stub().returns(command)
+    command.start = () => {
+      // mirror the wrapper's later input error listener
+      source.on('error', (error) => {
+        const wrappedError = new Error(`Input stream error: ${error.message}`)
+        wrappedError.inputStreamError = error
+        command.emit('error', wrappedError)
+      })
+      command.emit('start', 'ffmpeg fake')
+    }
+    command.run = sinon.stub().callsFake(() => {
+      // leave preparation pending when the test controls process start
+      if (autoStart) {
+        command.start()
+      }
+    })
+    return command
+  }
+
+  afterEach(() => {
+    sinon.restore()
+  })
+
+  it('waits for the ffmpeg process to close after a source error', async () => {
+    const source = new PassThrough()
+    const command = createPodcastCommand(source)
+    const sourceError = new Error('connection reset')
+    let settled = false
+    const resultPromise = runPodcastFfmpeg(createPodcastDownload(), source, '/tmp/podcast-stage.mp3', {
+      commandFactory: () => command,
+      idleTimeout: 60000
+    })
+    resultPromise.then(() => {
+      settled = true
+    })
+
+    source.destroy(sourceError)
+    await waitForImmediate()
+
+    expect(settled).to.equal(false)
+    expect(command.cancel.called).to.equal(true)
+
+    command.emit('processClose', sourceError)
+    const result = await resultPromise
+
+    expect(result).to.deep.equal({ success: false, isRequestError: true, error: sourceError })
+  })
+
+  // check that the real wrapper waits for node child-process closure
+  it('waits for a spawned child and the source to close after an abort', async () => {
+    const source = new PassThrough()
+    const command = Ffmpeg(source)
+    const started = Promise.withResolvers()
+    const closed = sinon.spy()
+    command.on('start', started.resolve)
+    command.on('processClose', closed)
+    // substitute a harmless node process for the ffmpeg executable
+    command._prepare = (callback) => callback(null, ['-e', 'process.stdin.resume(); setInterval(() => {}, 1000)'])
+    // use the current node executable without an external binary
+    command._getFfmpegPath = (callback) => callback(null, process.execPath)
+
+    const resultPromise = runPodcastFfmpeg(createPodcastDownload(), source, 'unused.mp3', {
+      // keep the vendor wrapper while controlling only the executable
+      commandFactory: () => command,
+      idleTimeout: 1000
+    })
+
+    try {
+      await started.promise
+      const sourceError = Object.assign(new Error('simulated transfer abort'), { code: 'ECONNRESET' })
+      source.destroy(sourceError)
+      const result = await resultPromise
+      expect(result).to.deep.equal({ success: false, isRequestError: true, error: sourceError })
+      expect(closed.calledOnce).to.equal(true)
+      expect(source.closed).to.equal(true)
+    } finally {
+      // do not leave a fixture child running if the assertion fails
+      command.cancel()
+    }
+  })
+
+  it('classifies a progress-idle timeout after process closure', async () => {
+    const clock = sinon.useFakeTimers()
+    const source = new PassThrough()
+    const command = createPodcastCommand(source)
+    const resultPromise = runPodcastFfmpeg(createPodcastDownload(), source, '/tmp/podcast-stage.mp3', {
+      commandFactory: () => command,
+      clock,
+      idleTimeout: 100
+    })
+
+    await clock.tickAsync(100)
+    command.emit('processClose')
+    const result = await resultPromise
+
+    expect(result.success).to.equal(false)
+    expect(result.isRequestError).to.equal(true)
+    expect(result.error.code).to.equal('PODCAST_DOWNLOAD_IDLE')
+    expect(source.destroyed).to.equal(true)
+  })
+
+  it('cancels a source failure that happens before ffmpeg starts', async () => {
+    const source = new PassThrough()
+    const command = createPodcastCommand(source, { autoStart: false })
+    const sourceError = new Error('response aborted during prepare')
+    const resultPromise = runPodcastFfmpeg(createPodcastDownload(), source, '/tmp/podcast-stage.mp3', {
+      commandFactory: () => command,
+      idleTimeout: 60000
+    })
+
+    source.destroy(sourceError)
+    const result = await resultPromise
+
+    expect(result).to.deep.equal({ success: false, isRequestError: true, error: sourceError })
+    expect(command.cancel.calledOnce).to.equal(true)
+    expect(command.run.calledOnce).to.equal(true)
+  })
+
+  it('prevents the vendored wrapper from spawning after cancellation during path lookup', async () => {
+    const source = new PassThrough()
+    const command = Ffmpeg(source)
+    const sourceError = new Error('response aborted during path lookup')
+    const startListener = sinon.spy()
+    let resolveFfmpegPath
+
+    command.on('start', startListener)
+    command._prepare = sinon.stub().callsFake((callback) => {
+      callback(null, ['-i', 'pipe:0', '/tmp/podcast-stage.mp3'])
+    })
+    command._getFfmpegPath = sinon.stub().callsFake((callback) => {
+      resolveFfmpegPath = callback
+    })
+
+    const resultPromise = runPodcastFfmpeg(createPodcastDownload(), source, '/tmp/podcast-stage.mp3', {
+      commandFactory: () => command,
+      idleTimeout: 60000
+    })
+
+    source.destroy(sourceError)
+    const result = await resultPromise
+    resolveFfmpegPath(null, '/missing/ffmpeg-must-not-spawn')
+    await waitForImmediate()
+
+    expect(result).to.deep.equal({ success: false, isRequestError: true, error: sourceError })
+    expect(command._getFfmpegPath.calledOnce).to.equal(true)
+    expect(startListener.called).to.equal(false)
+  })
+
+  // abort while an actual subprocess is still preparing the command
+  it('waits for capability child closure after cancellation during preparation', async () => {
+    const source = new PassThrough()
+    const command = Ffmpeg(source)
+    const preparing = Promise.withResolvers()
+    // replace only the binary to exercise the vendored spawn and cancellation path
+    command._getFfmpegPath = (callback) => callback(null, process.execPath)
+    // launch a stand-in capability command that remains active until killed
+    command._prepare = (callback) => {
+      command._spawnFfmpeg(['-e', 'setInterval(() => {}, 1000)'], {}, preparing.resolve, callback)
+    }
+
+    let settled = false
+    const result = runPodcastFfmpeg(createPodcastDownload(), source, 'unused.mp3', {
+      // keep preparation on the real wrapper
+      commandFactory: () => command,
+      idleTimeout: 1000
+    })
+    // distinguish promise settlement from stream closure
+    void result.then(() => {
+      settled = true
+    })
+    const child = await preparing.promise
+    const kill = child.kill.bind(child)
+    const close = Promise.withResolvers()
+    child.once('close', close.resolve)
+    const signal = sinon.stub(child, 'kill').returns(true)
+
+    try {
+      source.destroy(new Error('response aborted while reading capabilities'))
+      await waitForImmediate()
+      expect(source.closed).to.equal(true)
+      expect(settled).to.equal(false)
+      expect(signal.calledWith('SIGKILL')).to.equal(true)
+    } finally {
+      kill('SIGKILL')
+      await close.promise
+      await result
+    }
+    expect((await result).success).to.equal(false)
+  })
+
+  it('keeps the idle watchdog active through child finalization', async () => {
+    const clock = sinon.useFakeTimers()
+    const source = new PassThrough()
+    const command = createPodcastCommand(source)
+    const resultPromise = runPodcastFfmpeg(createPodcastDownload(), source, '/tmp/podcast-stage.mp3', {
+      commandFactory: () => command,
+      clock,
+      idleTimeout: 100
+    })
+
+    source.end('audio')
+    await clock.tickAsync(0)
+    await clock.tickAsync(75)
+    command.emit('progress', { targetSize: 1, timemark: '00:00:01.00' })
+    await clock.tickAsync(75)
+
+    expect(command.cancel.called).to.equal(false)
+
+    await clock.tickAsync(25)
+    // a late completion cannot turn an expired transfer into success
+    command.emit('end')
+    command.emit('processClose')
+    const result = await resultPromise
+
+    expect(result.success).to.equal(false)
+    expect(result.isRequestError).to.equal(true)
+    expect(result.error.code).to.equal('PODCAST_DOWNLOAD_IDLE')
+  })
+
+  it('preserves metadata and output configuration on success', async () => {
+    const source = new PassThrough()
+    const command = createPodcastCommand(source)
+    const resultPromise = runPodcastFfmpeg(createPodcastDownload(), source, '/tmp/podcast-stage.mp3', {
+      commandFactory: () => command,
+      idleTimeout: 60000
+    })
+
+    source.end('audio')
+    await waitForImmediate()
+    command.emit('processClose')
+    command.emit('end')
+    const result = await resultPromise
+
+    expect(result).to.deep.equal({ success: true })
+    expect(command.addOutput.calledOnceWith('/tmp/podcast-stage.mp3')).to.equal(true)
+    expect(command.outputOptions.calledOnceWith('-c:a', 'copy', '-map', '0:a', '-metadata', 'podcast=1')).to.equal(true)
+    expect(command.addOption.calledWith('-metadata', 'title=Episode')).to.equal(true)
+  })
+
+  it('keeps ffmpeg processing failures out of transport retry classification', async () => {
+    const source = new PassThrough()
+    const command = createPodcastCommand(source)
+    const resultPromise = runPodcastFfmpeg(createPodcastDownload(), source, '/tmp/podcast-stage.mp3', {
+      commandFactory: () => command,
+      idleTimeout: 60000
+    })
+
+    command.emit('error', new Error('invalid media'))
+    command.emit('processClose')
+    const result = await resultPromise
+
+    expect(result).to.deep.equal({ success: false })
+    expect(source.destroyed).to.equal(true)
+  })
+
+  it('closes the response body when command configuration throws', async () => {
+    const source = new PassThrough()
+    const result = await runPodcastFfmpeg(createPodcastDownload(), source, '/tmp/podcast-stage.mp3', {
+      commandFactory: () => ({})
+    })
+
+    expect(result).to.deep.equal({ success: false })
+    expect(source.closed).to.equal(true)
   })
 })
