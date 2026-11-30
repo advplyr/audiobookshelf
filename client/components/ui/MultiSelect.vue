@@ -252,7 +252,7 @@ export default {
       var newSelected = null
       const selectedIndex = this.getSelectedIndex(itemValue)
       if (selectedIndex >= 0) {
-        newSelected = this.selected.filter((s, idx) => idx !== selectedIndex)
+        newSelected = this.caseInsensitive ? this.selected.filter((s, idx) => idx !== selectedIndex) : this.selected.filter((s) => s !== itemValue)
         this.$emit('removedItem', itemValue)
       } else {
         newSelected = this.selected.concat([itemValue])
