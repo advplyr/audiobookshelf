@@ -15,6 +15,7 @@ const { filePathToPOSIX, isSameOrSubPath, getFileMTimeMs, shouldIgnoreFile } = r
  * @property {string} type
  */
 class FolderWatcher extends EventEmitter {
+  // initialize watcher state
   constructor() {
     super()
 
@@ -34,10 +35,8 @@ class FolderWatcher extends EventEmitter {
     this.ignoreFilePathsDownloading = new Set()
     /** @type {string[]} */
     this.ignoreDirs = []
-    /** @type {string[]} */
-    this.pendingDirsToRemoveFromIgnore = []
-    /** @type {NodeJS.Timeout} */
-    this.removeFromIgnoreTimer = null
+    /** @type {Map<string, NodeJS.Timeout>} */
+    this.removeFromIgnoreTimers = new Map()
 
     this.disabled = false
   }
@@ -388,9 +387,11 @@ class FolderWatcher extends EventEmitter {
    */
   addIgnoreDir(path) {
     path = this.cleanDirPath(path)
-    this.pendingDirsToRemoveFromIgnore = this.pendingDirsToRemoveFromIgnore.filter((p) => p !== path)
+    // preserve a reacquired directory
+    clearTimeout(this.removeFromIgnoreTimers.get(path))
+    this.removeFromIgnoreTimers.delete(path)
+    // avoid duplicate ignore entries
     if (this.ignoreDirs.includes(path)) {
-      // Already ignoring dir
       return
     }
     Logger.debug(`[Watcher] addIgnoreDir: Ignoring directory "${path}"`)
@@ -406,24 +407,25 @@ class FolderWatcher extends EventEmitter {
    */
   removeIgnoreDir(path) {
     path = this.cleanDirPath(path)
+    // skip paths that are not ignored
     if (!this.ignoreDirs.includes(path)) {
       Logger.debug(`[Watcher] removeIgnoreDir: Path is not being ignored "${path}"`)
       return
     }
 
-    // Add a 5 second delay before removing the ignore from this dir
-    if (!this.pendingDirsToRemoveFromIgnore.includes(path)) {
-      this.pendingDirsToRemoveFromIgnore.push(path)
-    }
+    // replace only this path's grace period
+    clearTimeout(this.removeFromIgnoreTimers.get(path))
 
-    clearTimeout(this.removeFromIgnoreTimer)
-    this.removeFromIgnoreTimer = setTimeout(() => {
-      if (this.pendingDirsToRemoveFromIgnore.includes(path)) {
-        this.pendingDirsToRemoveFromIgnore = this.pendingDirsToRemoveFromIgnore.filter((p) => p !== path)
-        Logger.debug(`[Watcher] removeIgnoreDir: No longer ignoring directory "${path}"`)
-        this.ignoreDirs = this.ignoreDirs.filter((p) => p !== path)
-      }
+    const removalTimer = setTimeout(() => {
+      // ignore callbacks replaced or cancelled later
+      if (this.removeFromIgnoreTimers.get(path) !== removalTimer) return
+
+      this.removeFromIgnoreTimers.delete(path)
+      Logger.debug(`[Watcher] removeIgnoreDir: No longer ignoring directory "${path}"`)
+      this.ignoreDirs = this.ignoreDirs.filter((p) => p !== path)
     }, 5000)
+    this.removeFromIgnoreTimers.set(path, removalTimer)
+    removalTimer.unref()
   }
 }
 module.exports = new FolderWatcher()

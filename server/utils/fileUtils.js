@@ -1,5 +1,8 @@
 const axios = require('axios')
 const Path = require('path')
+const { compose, Transform } = require('stream')
+const { pipeline } = require('stream/promises')
+const { createUnzip } = require('node:zlib')
 const ssrfFilter = require('ssrf-req-filter')
 const exec = require('child_process').exec
 const fs = require('../libs/fsExtra')
@@ -287,59 +290,210 @@ module.exports.getFilePathItemFromFileUpdate = (fileUpdate) => {
 }
 
 /**
+ * Get the finite podcast progress timeout.
+ *
+ * @returns {number}
+ */
+function getPodcastDownloadIdleTimeout() {
+  const configuredTimeout = Number(global.PodcastDownloadTimeout)
+
+  // use the configured positive timeout
+  if (Number.isFinite(configuredTimeout) && configuredTimeout > 0) {
+    return configuredTimeout
+  }
+
+  return 30000
+}
+module.exports.getPodcastDownloadIdleTimeout = getPodcastDownloadIdleTimeout
+
+/**
+ * Couple a response body to its destination and close both on failure.
+ *
+ * @param {import('stream').Readable} source
+ * @param {import('stream').Writable} destination
+ * @param {{ idleTimeout?: number, onProgress?: (chunk: Buffer) => void }} [options]
+ * @returns {Promise<void>}
+ */
+async function pipelineDownloadStream(source, destination, { idleTimeout = 0, onProgress = null } = {}) {
+  let errorOrigin = null
+  let idleTimer = null
+
+  // remember the first failing side
+  const setErrorOrigin = (origin) => {
+    // keep the original failure owner
+    if (!errorOrigin) errorOrigin = origin
+  }
+
+  // classify source errors before pipeline tears down the sink
+  const onSourceError = () => setErrorOrigin('source')
+  // classify premature source closure
+  const onSourceClose = () => {
+    // an incomplete readable closed first
+    if (!source.readableEnded) setErrorOrigin('source')
+  }
+  // stop watching the network after the entire response has arrived
+  const onSourceEnd = () => clearTimeout(idleTimer)
+  // classify sink errors before pipeline tears down the source
+  const onDestinationError = () => setErrorOrigin('destination')
+  // classify premature sink closure
+  const onDestinationClose = () => {
+    // an incomplete writable closed first
+    if (!destination.writableFinished) setErrorOrigin('destination')
+  }
+
+  source.on('error', onSourceError)
+  source.on('close', onSourceClose)
+  source.on('end', onSourceEnd)
+  destination.on('error', onDestinationError)
+  destination.on('close', onDestinationClose)
+
+  // start the watchdog only when requested
+  if (idleTimeout > 0) {
+    idleTimer = setTimeout(() => {
+      const error = new Error(`Podcast download made no progress for ${idleTimeout}ms`)
+      error.code = 'PODCAST_DOWNLOAD_IDLE'
+      setErrorOrigin('source')
+      source.destroy(error)
+    }, idleTimeout)
+  }
+
+  const progress = new Transform({
+    // track chunks without putting the source into flowing mode early
+    transform(chunk, encoding, callback) {
+      idleTimer?.refresh()
+
+      // convert progress callback failures into pipeline errors
+      try {
+        onProgress?.(chunk)
+        callback(null, chunk)
+      } catch (error) {
+        callback(error)
+      }
+    }
+  })
+
+  try {
+    await pipeline(source, progress, destination)
+  } catch (error) {
+    // source failures are safe candidates for manager-level retry
+    error.podcastDownloadRetryable = errorOrigin === 'source' || error.code === 'PODCAST_DOWNLOAD_IDLE'
+    throw error
+  } finally {
+    clearTimeout(idleTimer)
+    source.removeListener('error', onSourceError)
+    source.removeListener('close', onSourceClose)
+    source.removeListener('end', onSourceEnd)
+    destination.removeListener('error', onDestinationError)
+    destination.removeListener('close', onDestinationClose)
+  }
+}
+
+/**
+ * close a response body before another transfer starts.
+ *
+ * @param {import('stream').Readable} body
+ * @returns {Promise<void>}
+ */
+async function closeDownloadResponseBody(body) {
+  // ignore non-stream responses and completed teardown
+  if (!body?.destroy || body.closed) return
+
+  await new Promise((resolve) => {
+    // absorb disposal errors without replacing the original failure
+    const ignoreError = () => {}
+    body.on('error', ignoreError)
+    // wait for actual resource closure
+    body.once('close', () => {
+      body.removeListener('error', ignoreError)
+      resolve()
+    })
+    body.destroy()
+  })
+}
+module.exports.closeDownloadResponseBody = closeDownloadResponseBody
+
+/**
+ * decode supported encodings without losing the raw response lifecycle
+ *
+ * @param {{ data: import('stream').Readable, headers?: Object, status?: number }} response
+ * @returns {import('stream').Readable}
+ */
+function getDownloadResponseBody(response) {
+  const encoding = response.headers?.['content-encoding']
+  // mirror axios decoding for responses that can contain a body
+  if (response.status !== 204 && ['gzip', 'compress', 'deflate'].includes(encoding)) {
+    return compose(response.data, createUnzip())
+  }
+  return response.data
+}
+module.exports.getDownloadResponseBody = getDownloadResponseBody
+
+/**
  * Download file from web to local file system
  * Uses SSRF filter to prevent internal URLs
  *
  * @param {string} url
  * @param {string} filepath path to download the file to
  * @param {Function} [contentTypeFilter] validate content type before writing
- * @returns {Promise}
+ * @param {{ idleTimeout?: number }} [options]
+ * @returns {Promise<void>}
  */
-module.exports.downloadFile = (url, filepath, contentTypeFilter = null) => {
-  return new Promise(async (resolve, reject) => {
-    Logger.debug(`[fileUtils] Downloading file to ${filepath}`)
-    axios({
+// preserve the generic request timeout when no podcast timeout is provided
+module.exports.downloadFile = async (url, filepath, contentTypeFilter = null, { idleTimeout = 0 } = {}) => {
+  Logger.debug(`[fileUtils] Downloading file to ${filepath}`)
+
+  let response
+  try {
+    response = await axios({
       url,
       method: 'GET',
       responseType: 'stream',
+      decompress: false,
       headers: {
         'User-Agent': 'audiobookshelf (+https://audiobookshelf.org)'
       },
-      timeout: 30000,
+      timeout: idleTimeout > 0 ? idleTimeout : 30_000,
       httpAgent: global.DisableSsrfRequestFilter?.(url) ? null : ssrfFilter(url),
       httpsAgent: global.DisableSsrfRequestFilter?.(url) ? null : ssrfFilter(url)
     })
-      .then((response) => {
-        // Validate content type
-        if (contentTypeFilter && !contentTypeFilter?.(response.headers?.['content-type'])) {
-          return reject(new Error(`Invalid content type "${response.headers?.['content-type'] || ''}"`))
+  } catch (error) {
+    await closeDownloadResponseBody(error.response?.data)
+    Logger.error(`[fileUtils] Request failed for download "${filepath}" (${error.response?.status || error.code || 'unknown'})`)
+    throw error
+  }
+
+  try {
+    // reject invalid content before opening a destination
+    if (contentTypeFilter && !contentTypeFilter(response.headers?.['content-type'])) {
+      const error = new Error(`Invalid content type "${response.headers?.['content-type'] || ''}"`)
+      error.podcastDownloadRetryable = false
+      throw error
+    }
+
+    const totalSize = parseInt(response.headers['content-length'], 10)
+    let downloadedSize = 0
+    let lastProgress = 0
+    const writer = fs.createWriteStream(filepath)
+
+    await pipelineDownloadStream(getDownloadResponseBody(response), writer, {
+      idleTimeout,
+      // log progress from the pipeline-owned transform
+      onProgress: (chunk) => {
+        downloadedSize += chunk.length
+        const progress = totalSize ? Math.round((downloadedSize / totalSize) * 100) : 0
+
+        // log each five-percent boundary
+        if (progress >= lastProgress + 5) {
+          Logger.debug(`[fileUtils] File "${Path.basename(filepath)}" download progress: ${progress}% (${downloadedSize}/${totalSize} bytes)`)
+          lastProgress = progress
         }
-
-        const totalSize = parseInt(response.headers['content-length'], 10)
-        let downloadedSize = 0
-
-        // Write to filepath
-        const writer = fs.createWriteStream(filepath)
-        response.data.pipe(writer)
-
-        let lastProgress = 0
-        response.data.on('data', (chunk) => {
-          downloadedSize += chunk.length
-          const progress = totalSize ? Math.round((downloadedSize / totalSize) * 100) : 0
-          if (progress >= lastProgress + 5) {
-            Logger.debug(`[fileUtils] File "${Path.basename(filepath)}" download progress: ${progress}% (${downloadedSize}/${totalSize} bytes)`)
-            lastProgress = progress
-          }
-        })
-
-        writer.on('finish', resolve)
-        writer.on('error', reject)
-      })
-      .catch((err) => {
-        Logger.error(`[fileUtils] Failed to download file "${filepath}"`, err)
-        reject(err)
-      })
-  })
+      }
+    })
+  } catch (error) {
+    await closeDownloadResponseBody(response.data)
+    Logger.error(`[fileUtils] Failed to download file "${filepath}"`, error)
+    throw error
+  }
 }
 
 /**
@@ -357,7 +511,8 @@ module.exports.downloadImageFile = (url, filepath) => {
   return this.downloadFile(url, filepath, contentTypeFilter)
 }
 
-module.exports.sanitizeFilename = (filename, colonReplacement = ' - ') => {
+// preserve a requested basename suffix when shortening the filename
+module.exports.sanitizeFilename = (filename, colonReplacement = ' - ', preservedSuffix = '') => {
   if (typeof filename !== 'string') {
     return false
   }
@@ -396,21 +551,23 @@ module.exports.sanitizeFilename = (filename, colonReplacement = ' - ') => {
 
   const basenameByteLength = Buffer.byteLength(basename, 'utf16le')
   if (basenameByteLength + extByteLength > MAX_FILENAME_BYTES) {
-    Logger.debug(`[fileUtils] Filename "${filename}" is too long (${basenameByteLength + extByteLength} bytes), trimming basename to ${MAX_FILENAME_BYTES - extByteLength} bytes.`)
+    const suffix = basename.endsWith(preservedSuffix) ? preservedSuffix : ''
+    const prefix = basename.slice(0, basename.length - suffix.length)
+    const maxPrefixBytes = MAX_FILENAME_BYTES - extByteLength - Buffer.byteLength(suffix, 'utf16le')
+    Logger.debug(`[fileUtils] Filename "${filename}" is too long (${basenameByteLength + extByteLength} bytes), trimming filename prefix to ${maxPrefixBytes} bytes.`)
 
-    const MaxBytesForBasename = MAX_FILENAME_BYTES - extByteLength
     let totalBytes = 0
     let trimmedBasename = ''
 
-    // Add chars until max bytes is reached
-    for (const char of basename) {
+    // shorten only the prefix without splitting characters
+    for (const char of prefix) {
       totalBytes += Buffer.byteLength(char, 'utf16le')
-      if (totalBytes > MaxBytesForBasename) break
-      else trimmedBasename += char
+      // stop before consuming reserved bytes
+      if (totalBytes > maxPrefixBytes) break
+      trimmedBasename += char
     }
 
-    trimmedBasename = trimmedBasename.trim()
-    sanitized = trimmedBasename + ext
+    sanitized = trimmedBasename.trim() + suffix + ext
   }
 
   if (filename !== sanitized) {
