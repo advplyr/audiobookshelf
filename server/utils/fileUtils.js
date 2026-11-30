@@ -1,4 +1,5 @@
 const axios = require('axios')
+const crypto = require('crypto')
 const Path = require('path')
 const ssrfFilter = require('ssrf-req-filter')
 const exec = require('child_process').exec
@@ -47,6 +48,46 @@ function getFileStat(path) {
   }
 }
 
+/**
+ * Inode values are not stable on every filesystem. A CIFS mount with
+ * `noserverino` makes them up per mount, and some NAS exports change them when
+ * a file moves between disks. Because the scanner treats a changed inode as a
+ * changed file and falls back to inode matching when a path disappears,
+ * unstable inodes cause full rescans and wrong matches.
+ *
+ * With INODE_MODE=path, the "ino" is derived from the file path instead, so it
+ * stays stable across remounts. The trade-off is that a rename is seen as a
+ * removed file plus a new file.
+ *
+ * @returns {boolean}
+ */
+function usePathInodes() {
+  return process.env.INODE_MODE === 'path'
+}
+module.exports.usePathInodes = usePathInodes
+
+/**
+ * Stable inode substitute for a path: the first 64 bits of the SHA-256 of the
+ * resolved POSIX path, as a decimal string like a real inode.
+ *
+ * @param {string} path
+ * @returns {string}
+ */
+function getPathIno(path) {
+  const normalized = filePathToPOSIX(Path.resolve(path))
+  return crypto.createHash('sha256').update(normalized).digest().readBigUInt64BE(0).toString()
+}
+module.exports.getPathIno = getPathIno
+
+/**
+ * @param {string} path
+ * @param {import('fs').BigIntStats} stat
+ * @returns {string}
+ */
+function inoFromStat(path, stat) {
+  return usePathInodes() ? getPathIno(path) : String(stat.ino)
+}
+
 async function getFileTimestampsWithIno(path) {
   try {
     var stat = await fs.stat(path, { bigint: true })
@@ -55,7 +96,7 @@ async function getFileTimestampsWithIno(path) {
       mtimeMs: Number(stat.mtimeMs),
       ctimeMs: Number(stat.ctimeMs),
       birthtimeMs: Number(stat.birthtimeMs),
-      ino: String(stat.ino)
+      ino: inoFromStat(path, stat)
     }
   } catch (err) {
     Logger.error(`[fileUtils] Failed to getFileTimestampsWithIno for path "${path}"`, err)
@@ -107,7 +148,7 @@ module.exports.checkPathIsFile = checkPathIsFile
 function getIno(path) {
   return fs
     .stat(path, { bigint: true })
-    .then((data) => String(data.ino))
+    .then((data) => inoFromStat(path, data))
     .catch((err) => {
       Logger.warn(`[Utils] Failed to get ino for path "${path}"`, err)
       return null
