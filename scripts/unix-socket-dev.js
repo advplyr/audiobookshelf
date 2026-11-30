@@ -5,8 +5,9 @@
  * Prerequisites:
  *   1. Linux, macOS, or WSL (Unix domain sockets are not supported on native Windows).
  *   2. Node.js 24+.
- *   3. Compiled server (`npm run build:server` -> `dist-server/index.js`) or a
- *      packaged server binary passed via `--bin <path>`.
+ *   3. If invoking this script directly with `node`, compile the server first
+ *      (`npm run build:server` -> `dist-server/index.js`) or pass `--bin <path>`.
+ *      (`npm run start-unix` runs `build:server` automatically.)
  *   4. A built, writable React client runtime directory containing `.next/BUILD_ID`
  *      and `node_modules/next/package.json` — e.g.:
  *        - `pnpm build && pnpm assemble-runtime` in `audiobookshelf-client-react`
@@ -15,6 +16,7 @@
  *        - `node scripts/fetch-client-react-runtime.js --out /tmp/client-react`.
  *
  * Usage:
+ *   npm run start-unix -- [options]
  *   node scripts/unix-socket-dev.js [options]
  *
  * Options:
