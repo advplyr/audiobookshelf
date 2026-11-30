@@ -134,4 +134,65 @@ describe('fileUtils', () => {
       })
     })
   })
+
+  describe('INODE_MODE', () => {
+    const fsPromises = require('fs').promises
+    const os = require('os')
+    const Path = require('path')
+    let tmpDir
+    let previousMode
+
+    beforeEach(async () => {
+      previousMode = process.env.INODE_MODE
+      tmpDir = await fsPromises.mkdtemp(Path.join(os.tmpdir(), 'abs-ino-'))
+      await fsPromises.writeFile(Path.join(tmpDir, 'a.mp3'), 'a')
+      await fsPromises.writeFile(Path.join(tmpDir, 'b.mp3'), 'b')
+    })
+
+    afterEach(async () => {
+      if (previousMode === undefined) delete process.env.INODE_MODE
+      else process.env.INODE_MODE = previousMode
+      await fsPromises.rm(tmpDir, { recursive: true, force: true })
+    })
+
+    it('uses the filesystem inode by default', async () => {
+      delete process.env.INODE_MODE
+      const file = Path.join(tmpDir, 'a.mp3')
+      const stat = await fsPromises.stat(file, { bigint: true })
+      expect(await fileUtils.getIno(file)).to.equal(String(stat.ino))
+      expect((await fileUtils.getFileTimestampsWithIno(file)).ino).to.equal(String(stat.ino))
+    })
+
+    it('derives a stable, path-based value with INODE_MODE=path', async () => {
+      process.env.INODE_MODE = 'path'
+      const file = Path.join(tmpDir, 'a.mp3')
+      const ino = await fileUtils.getIno(file)
+      expect(ino).to.match(/^\d+$/)
+      expect(ino).to.equal(fileUtils.getPathIno(file))
+      expect((await fileUtils.getFileTimestampsWithIno(file)).ino).to.equal(ino)
+      // The same path gives the same value however it is spelled
+      expect(fileUtils.getPathIno(Path.join(tmpDir, '.', 'a.mp3'))).to.equal(ino)
+      // Different paths give different values
+      expect(await fileUtils.getIno(Path.join(tmpDir, 'b.mp3'))).to.not.equal(ino)
+    })
+
+    it('keeps the value when the file is replaced at the same path', async () => {
+      process.env.INODE_MODE = 'path'
+      const file = Path.join(tmpDir, 'a.mp3')
+      const before = await fileUtils.getIno(file)
+      await fsPromises.rm(file)
+      await fsPromises.writeFile(file, 'new content')
+      expect(await fileUtils.getIno(file)).to.equal(before)
+    })
+
+    it('still returns null for a missing path', async () => {
+      process.env.INODE_MODE = 'path'
+      const stub = sinon.stub(Logger, 'warn')
+      try {
+        expect(await fileUtils.getIno(Path.join(tmpDir, 'missing.mp3'))).to.equal(null)
+      } finally {
+        stub.restore()
+      }
+    })
+  })
 })
