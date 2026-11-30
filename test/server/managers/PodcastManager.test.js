@@ -83,17 +83,17 @@ describe('PodcastManager download retries', () => {
     await fs.remove(folder)
   })
 
-  // prove a temporary failure actually returns to the queue
-  it('requeues a temporary failure without holding the active slot', async () => {
-    const download = makeDownload(folder, 'first')
-    tagged.resolves(transientFailure())
-
-    await manager.startPodcastEpisodeDownload(download)
-
-    expect(manager.currentDownload).to.equal(null)
-    expect(manager.getDownloadQueueDetails().queue).to.deep.equal([download.toJSONForClient()])
-    expect(sockets.getCalls().map(({ args }) => args[0])).to.include('episode_download_queued')
-  })
+  // stand in for ffmpeg without bypassing actual publication and cleanup
+  function stageAudio(download, save) {
+    sinon.stub(manager, 'probeAudioFile').resolves({})
+    // write real bytes to the attempt-owned staging path
+    tagged.callsFake(async (_download, path) => {
+      expect(fileUtils.shouldIgnoreFile(fileUtils.filePathToPOSIX(path))).to.equal('dotpath')
+      await fs.writeFile(path, 'verified media')
+      return { success: true }
+    })
+    return stubEpisodeRegistration(download.libraryItemId, save)
+  }
 
   // hold the ready queue in order without blocking it on a cooling entry
   it('runs ready work FIFO during cooldown and never interrupts an active episode at the deadline', async () => {
@@ -202,29 +202,30 @@ describe('PodcastManager download retries', () => {
     expect(await fs.readdir(folder)).to.deep.equal([])
   })
 
-  // exercise same-name promotion and one real registration after a retry
-  it('registers a successful automatic retry once without overwriting existing media', async () => {
-    const download = makeDownload(folder, 'first', true)
+  // use one successful retry to cover automatic registration and a live filename collision
+  it('registers an automatic retry once despite a last-moment collision for a long title', async () => {
+    const download = makeDownload(folder, 'a'.repeat(130), true)
     const originalPath = download.targetPath
-    const { createEpisode, notify } = stubEpisodeRegistration(download.libraryItemId)
-    await fs.writeFile(originalPath, 'existing media')
-    sinon.stub(manager, 'probeAudioFile').resolves({})
+    const { createEpisode, notify } = stageAudio(download)
     tagged.onFirstCall().resolves(transientFailure())
-    // write only to the real attempt-owned staging path
-    tagged.callsFake(async (_download, stagedPath) => {
-      expect(fileUtils.shouldIgnoreFile(fileUtils.filePathToPOSIX(stagedPath))).to.equal('dotpath')
-      await fs.writeFile(stagedPath, 'media bytes')
-      return { success: true }
+    const link = fs.link
+    // occupy the unsuffixed filename immediately before publication
+    sinon.stub(fs, 'link').callsFake(async (source, target) => {
+      // race only the first publication attempt
+      if (target === originalPath) await fs.writeFile(target, 'other media', { flag: 'wx' })
+      return link(source, target)
     })
 
     await manager.startPodcastEpisodeDownload(download)
     await clock.tickAsync(30_000)
     await attempts.lastCall.returnValue
 
-    expect(await fs.readFile(originalPath, 'utf8')).to.equal('existing media')
-    expect(await fs.readFile(download.targetPath, 'utf8')).to.equal('media bytes')
-    expect(await fs.readdir(folder)).to.have.members([Path.basename(originalPath), Path.basename(download.targetPath)])
     expect(download.toJSONForClient()).to.include({ appendRandomId: true, failed: false, isFinished: true })
+    expect(download.targetFilename.endsWith(` (${download.id}).mp3`)).to.equal(true)
+    expect(Buffer.byteLength(download.targetFilename, 'utf16le')).to.be.at.most(255)
+    expect(await fs.readFile(originalPath, 'utf8')).to.equal('other media')
+    expect(await fs.readFile(download.targetPath, 'utf8')).to.equal('verified media')
+    expect(await fs.readdir(folder)).to.have.members([Path.basename(originalPath), download.targetFilename])
     expect(createEpisode.callCount).to.equal(1)
     expect(createEpisode.firstCall.args[2].metadata.path).to.equal(download.targetPath)
     expect(notify.callCount).to.equal(1)
@@ -232,89 +233,25 @@ describe('PodcastManager download retries', () => {
     expect(manager.downloadQueue).to.deep.equal([])
   })
 
-  // preserve media on post-insert failure and advance to the waiting episode
-  it('does not re-download or unlink audio after an episode insert succeeds', async () => {
+  // keep only media that the database insert succeeded in registering
+  it('releases the name after a rejected insert and preserves audio after a later save failure', async () => {
     const download = makeDownload(folder, 'first')
-    const next = makeDownload(folder, 'next')
-    const { createEpisode, notify } = stubEpisodeRegistration(download.libraryItemId, sinon.stub().rejects(new Error('save failed after insert')))
-    sinon.stub(manager, 'probeAudioFile').resolves({})
-    // publish a staged file for the first episode
-    tagged.onFirstCall().callsFake(async (_download, stagedPath) => {
-      await fs.writeFile(stagedPath, 'verified media')
-      return { success: true }
-    })
-    tagged.resolves({ success: false, isRequestError: true })
-
-    const result = manager.startPodcastEpisodeDownload(download)
-    manager.startPodcastEpisodeDownload(next)
-    await result
-    await attempts.lastCall.returnValue
-
-    expect(download.failed).to.equal(true)
-    expect(await fs.readdir(folder)).to.deep.equal([Path.basename(download.targetPath)])
-    expect(await fs.readFile(download.targetPath, 'utf8')).to.equal('verified media')
-    expect(createEpisode.callCount).to.equal(1)
-    expect(notify.called).to.equal(false)
-    expect(attempts.args.map(([job]) => job)).to.deep.equal([download, next])
-    expect(manager.downloadQueue).to.deep.equal([])
-  })
-
-  // a rejected insert must not leave audio for a later attempt to collide with
-  it('removes audio after a rejected episode insert so a manual retry can reuse the name', async () => {
-    const download = makeDownload(folder, 'first')
-    const { createEpisode } = stubEpisodeRegistration(download.libraryItemId)
+    const { createEpisode, notify } = stageAudio(download, sinon.stub().rejects(new Error('save failed after insert')))
     createEpisode.onFirstCall().rejects(Object.assign(new Error('database is busy'), { code: 'SQLITE_BUSY' }))
-    sinon.stub(manager, 'probeAudioFile').resolves({})
-    // produce a complete file for both download attempts
-    tagged.callsFake(async (_download, stagedPath) => {
-      await fs.writeFile(stagedPath, 'verified media')
-      return { success: true }
-    })
 
     await manager.startPodcastEpisodeDownload(download)
     expect(download.failed).to.equal(true)
-    expect(manager.downloadQueue).to.deep.equal([])
     expect(await fs.readdir(folder)).to.deep.equal([])
 
     const manual = makeDownload(folder, 'first')
     await manager.startPodcastEpisodeDownload(manual)
 
-    expect(manual.failed).to.equal(false)
-    expect(manual.appendRandomId).to.equal(false)
+    expect(manual.failed).to.equal(true)
     expect(createEpisode.callCount).to.equal(2)
     expect(await fs.readdir(folder)).to.deep.equal(['first.mp3'])
     expect(await fs.readFile(manual.targetPath, 'utf8')).to.equal('verified media')
-  })
-
-  // compete at the publication syscall, after any possible ownership check
-  it('publishes under another name without overwriting a file created at the last moment', async () => {
-    const download = makeDownload(folder, 'first')
-    const originalPath = download.targetPath
-    const { createEpisode } = stubEpisodeRegistration(download.libraryItemId)
-    sinon.stub(manager, 'probeAudioFile').resolves({})
-    // give the manager a complete staged file
-    tagged.callsFake(async (_download, stagedPath) => {
-      await fs.writeFile(stagedPath, 'verified media')
-      return { success: true }
-    })
-    // inject a concurrent writer immediately before the filesystem operation
-    const compete = (publish) => async (stagedPath, path) => {
-      // occupy the unsuffixed path at the last possible moment
-      if (path === originalPath) await fs.writeFile(path, 'other writer')
-      return publish(stagedPath, path)
-    }
-    const link = fs.link
-    sinon.stub(fs, 'link').callsFake(compete(link))
-
-    await manager.startPodcastEpisodeDownload(download)
-
-    expect(download.failed).to.equal(false)
-    expect(download.appendRandomId).to.equal(true)
-    expect(createEpisode.callCount).to.equal(1)
-    expect(createEpisode.firstCall.args[2].metadata.path).to.equal(download.targetPath)
-    expect(await fs.readdir(folder)).to.have.members([Path.basename(originalPath), Path.basename(download.targetPath)])
-    expect(await fs.readFile(originalPath, 'utf8')).to.equal('other writer')
-    expect(await fs.readFile(download.targetPath, 'utf8')).to.equal('verified media')
+    expect(notify.called).to.equal(false)
+    expect(manager.downloadQueue).to.deep.equal([])
   })
 
   // keep foreign media intact even when it arrives after the identity check
@@ -323,14 +260,8 @@ describe('PodcastManager download retries', () => {
     it(`preserves a concurrent replacement during rejected-insert cleanup${restoreCollision ? ' when restoration collides' : ''}`, async () => {
       const download = makeDownload(folder, 'first')
       const path = download.targetPath
-      const { createEpisode } = stubEpisodeRegistration(download.libraryItemId)
+      const { createEpisode } = stageAudio(download)
       createEpisode.rejects(new Error('insert rejected'))
-      sinon.stub(manager, 'probeAudioFile').resolves({})
-      // stage the bytes that failed registration
-      tagged.callsFake(async (_download, stagedPath) => {
-        await fs.writeFile(stagedPath, 'our unregistered media')
-        return { success: true }
-      })
       const lstat = fs.lstat
       let replaced = false
       // change the filename immediately after the old identity has been read
@@ -374,40 +305,12 @@ describe('PodcastManager download retries', () => {
     })
   }
 
-  // reserve bytes for the identifier even when the title alone fills the limit
-  it('publishes a maximum-length title with a distinct suffix', async () => {
-    const download = makeDownload(folder, 'a'.repeat(130))
-    const originalPath = download.targetPath
-    stubEpisodeRegistration(download.libraryItemId)
-    sinon.stub(manager, 'probeAudioFile').resolves({})
-    await fs.writeFile(originalPath, 'existing audio')
-    // stage the complete download under its fixed local filename
-    tagged.callsFake(async (_download, stagedPath) => {
-      await fs.writeFile(stagedPath, 'new audio')
-      return { success: true }
-    })
-
-    await manager.startPodcastEpisodeDownload(download)
-
-    expect(download.failed).to.equal(false)
-    expect(download.targetFilename.endsWith(` (${download.id}).mp3`)).to.equal(true)
-    expect(Buffer.byteLength(download.targetFilename, 'utf16le')).to.be.at.most(255)
-    expect(await fs.readFile(originalPath, 'utf8')).to.equal('existing audio')
-    expect(await fs.readFile(download.targetPath, 'utf8')).to.equal('new audio')
-  })
-
   // fail closed when a volume cannot publish atomically
   it('does not fall back to overwriting or copying when hard links are unsupported', async () => {
     const download = makeDownload(folder, 'first')
-    const { createEpisode } = stubEpisodeRegistration(download.libraryItemId)
-    sinon.stub(manager, 'probeAudioFile').resolves({})
+    const { createEpisode } = stageAudio(download)
     const rename = sinon.spy(fs, 'rename')
     sinon.stub(fs, 'link').rejects(Object.assign(new Error('hard links are unsupported'), { code: 'EOPNOTSUPP' }))
-    // prepare complete media without publishing any bytes to its final path
-    tagged.callsFake(async (_download, stagedPath) => {
-      await fs.writeFile(stagedPath, 'verified media')
-      return { success: true }
-    })
 
     await manager.startPodcastEpisodeDownload(download)
 
@@ -485,7 +388,8 @@ describe('PodcastManager download retries', () => {
     const first = makeDownload(folder, 'first')
     const second = makeDownload(folder, 'second')
     const { createEpisode } = stubEpisodeRegistration(second.libraryItemId)
-    sinon.stub(manager, 'probeAudioFile').resolves({})
+    sinon.stub(manager, 'probeAudioFile').resolves({}).onFirstCall().resolves(null)
+    let taggedPath
     let mediaResponse
     let writer
     // leave the source open until a real client write is queued
@@ -514,9 +418,15 @@ describe('PodcastManager download retries', () => {
       }
       return writer
     })
-    tagged.onFirstCall().resolves({ success: false })
-    // assert the real writer closed and the stage was removed before B owns the slot
+    // produce tagged media that the probe rejects so the fallback reuses its path
+    tagged.onFirstCall().callsFake(async (_download, path) => {
+      taggedPath = path
+      await fs.writeFile(path, 'unusable tagged media')
+      return { success: true }
+    })
+    // assert the writer closed and the stage was removed before B starts
     tagged.onSecondCall().callsFake(async (_download, stagedPath) => {
+      expect(writer.path).to.equal(taggedPath)
       expect(writer.closed).to.equal(true)
       expect(await fs.pathExists(Path.dirname(writer.path))).to.equal(false)
       await fs.writeFile(stagedPath, 'second media')

@@ -5,7 +5,7 @@ const ffmpgegUtils = require('../libs/fluentFfmpeg/utils')
 const fs = require('../libs/fsExtra')
 const Path = require('path')
 const Logger = require('../Logger')
-const { filePathToPOSIX, copyToExisting, getPodcastDownloadIdleTimeout, getDownloadResponseBody } = require('./fileUtils')
+const { filePathToPOSIX, copyToExisting, getPodcastDownloadIdleTimeout, getDownloadResponseBody, closeDownloadResponseBody } = require('./fileUtils')
 
 function escapeSingleQuotes(path) {
   // A ' within a quoted string is escaped with '\'' in ffmpeg (see https://www.ffmpeg.org/ffmpeg-utils.html#Quoting-and-escaping)
@@ -165,36 +165,6 @@ function configurePodcastFfmpeg(ffmpeg, podcastEpisodeDownload, outputPath) {
 }
 
 /**
- * destroy an unused response body and wait for its resource closure.
- *
- * @param {import('stream').Readable} inputStream
- * @returns {Promise<void>}
- */
-function closePodcastInputStream(inputStream) {
-  return new Promise((resolve) => {
-    // return immediately when teardown already completed
-    if (inputStream.closed) {
-      resolve()
-      return
-    }
-
-    // handle a source error that arrives during disposal
-    const ignoreError = () => {}
-    inputStream.on('error', ignoreError)
-    // finish only after listeners can be removed
-    inputStream.once('close', () => {
-      inputStream.removeListener('error', ignoreError)
-      resolve()
-    })
-
-    // request teardown only once
-    if (!inputStream.destroyed) {
-      inputStream.destroy()
-    }
-  })
-}
-
-/**
  * run one tagged podcast transfer and wait for ffmpeg resource closure.
  *
  * @param {import('../objects/PodcastEpisodeDownload')} podcastEpisodeDownload
@@ -218,22 +188,16 @@ async function runPodcastFfmpeg(podcastEpisodeDownload, inputStream, outputPath,
     ffmpeg.trackChildProcesses?.()
     configurePodcastFfmpeg(ffmpeg, podcastEpisodeDownload, outputPath)
   } catch {
-    await closePodcastInputStream(inputStream)
+    await closeDownloadResponseBody(inputStream)
     return { success: false }
   }
 
-  // coordinate response and child resource ownership in one promise
+  // coordinate the response and tracked children in one promise
   return new Promise((resolve) => {
     let idleTimer = null
-    let bodyEnded = !!inputStream.readableEnded
-    let bodyClosed = !!inputStream.closed
     let bodyFailure = null
-    let intentionalBodyClose = false
-    let processStarted = false
-    let processClosed = false
-    let pendingResult = null
+    let result = null
     let settled = false
-    let progressListenerAttached = false
     let lastProgressTargetSize = null
     let lastProgressTimemark = null
 
@@ -251,21 +215,24 @@ async function runPodcastFfmpeg(podcastEpisodeDownload, inputStream, outputPath,
       clearIdleTimer()
       inputStream.removeListener('error', onBodyError)
       inputStream.removeListener('aborted', onBodyAborted)
-      inputStream.removeListener('end', onBodyEnd)
       inputStream.removeListener('close', onBodyClose)
       inputStream.removeListener('data', resetIdleTimer)
     }
 
-    // resolve only after an owned child process has closed
-    const finish = (result) => {
+    // resolve only after the body and every tracked child close
+    const finish = (nextResult) => {
       // ignore duplicate terminal signals
       if (settled) {
         return
       }
 
-      // retain the result until the body and ffmpeg release their resources
-      if (!bodyClosed || (processStarted && !processClosed) || ffmpeg.hasOpenChildren?.()) {
-        pendingResult = result
+      // retain transport failures over any earlier terminal signal
+      if (nextResult && (!result || result.success || nextResult.isRequestError)) {
+        result = nextResult
+      }
+
+      // wait until a terminal result and both resource barriers exist
+      if (!result || !inputStream.closed || ffmpeg.hasOpenChildren?.()) {
         return
       }
 
@@ -274,31 +241,20 @@ async function runPodcastFfmpeg(podcastEpisodeDownload, inputStream, outputPath,
       resolve(result)
     }
 
-    // release a result retained during process teardown
-    const finishPendingResult = () => {
-      // wait for the public terminal event to classify the result
-      if (!pendingResult) {
-        return
-      }
-
-      const result = pendingResult
-      pendingResult = null
-      finish(result)
-    }
-
     // cancel the response body and its ffmpeg consumer
     const failBody = (error) => {
+      const firstFailure = !bodyFailure
+
       // preserve the first transport failure
-      if (!bodyFailure) {
+      if (firstFailure) {
         bodyFailure = error
-      }
+        clearIdleTimer()
+        ffmpeg.cancel()
 
-      clearIdleTimer()
-      ffmpeg.cancel()
-
-      // close the response body when it remains open
-      if (!inputStream.destroyed) {
-        inputStream.destroy(bodyFailure)
+        // close the response body with its original failure
+        if (!inputStream.destroyed) {
+          inputStream.destroy(bodyFailure)
+        }
       }
 
       finish({ success: false, isRequestError: true, error: bodyFailure })
@@ -308,8 +264,8 @@ async function runPodcastFfmpeg(podcastEpisodeDownload, inputStream, outputPath,
     const resetIdleTimer = () => {
       clearIdleTimer()
 
-      // stop timing after failure or child closure
-      if (bodyFailure || processClosed) {
+      // stop timing after a classified failure
+      if (bodyFailure || (result && !result.success)) {
         return
       }
 
@@ -329,26 +285,18 @@ async function runPodcastFfmpeg(podcastEpisodeDownload, inputStream, outputPath,
       failBody(createPodcastBodyError('Podcast response aborted before completion', 'ERR_STREAM_PREMATURE_CLOSE'))
     }
 
-    // mark clean source completion
-    function onBodyEnd() {
-      bodyEnded = true
-    }
-
     // catch silent premature source closure
     function onBodyClose() {
-      bodyClosed = true
-
-      // ignore deliberate cleanup and completed response bodies
-      if (!intentionalBodyClose && !bodyEnded && !inputStream.readableEnded && !bodyFailure) {
+      // classify only an otherwise unexplained premature close
+      if (!inputStream.readableEnded && !bodyFailure && !result) {
         failBody(createPodcastBodyError('Podcast response closed before completion', 'ERR_STREAM_PREMATURE_CLOSE'))
       }
 
-      finishPendingResult()
+      finish()
     }
 
     inputStream.on('error', onBodyError)
     inputStream.on('aborted', onBodyAborted)
-    inputStream.on('end', onBodyEnd)
     inputStream.on('close', onBodyClose)
 
     // collect bounded ffmpeg diagnostics
@@ -360,34 +308,21 @@ async function runPodcastFfmpeg(podcastEpisodeDownload, inputStream, outputPath,
         stderrLines.push(stderrLine)
       }
     })
-    // record child ownership before tracking source progress
+    // track source progress only after ffmpeg establishes its pipe
     ffmpeg.on('start', (cmd) => {
-      processStarted = true
       Logger.debug(`[FfmpegHelpers] downloadPodcastEpisode: Cmd: ${cmd}`)
 
-      // attach progress tracking after the wrapper establishes its pipe
-      const attachProgressListener = () => {
-        // avoid duplicate flow listeners
-        if (!progressListenerAttached) {
-          progressListenerAttached = true
+      // defer flowing mode until the wrapper attaches its consumer
+      const trackSourceProgress = () => {
+        // avoid adding a listener after early settlement
+        if (!settled) {
           inputStream.on('data', resetIdleTimer)
         }
       }
       const defer = clock.queueMicrotask || globalThis.queueMicrotask
-      defer.call(clock, attachProgressListener)
-
-      // honor a body failure that occurred while ffmpeg prepared
-      if (bodyFailure) {
-        ffmpeg.cancel()
-      }
+      defer.call(clock, trackSourceProgress)
     })
-    ffmpeg.on('childrenClosed', finishPendingResult)
-    // release the main child side of the attempt
-    ffmpeg.on('processClose', () => {
-      processClosed = true
-      clearIdleTimer()
-      finishPendingResult()
-    })
+    ffmpeg.on('childrenClosed', finish)
     // classify public ffmpeg errors after preserving source causes
     ffmpeg.on('error', (err) => {
       const sourceError = bodyFailure || err.inputStreamError || null
@@ -398,17 +333,13 @@ async function runPodcastFfmpeg(podcastEpisodeDownload, inputStream, outputPath,
         Logger.error(`Recent stderr for podcast episode: ${stderrLines.join('\n')}`)
       }
 
-      // close a still-open body after a processing failure
-      if (!sourceError && !inputStream.destroyed) {
-        intentionalBodyClose = true
-        inputStream.destroy()
-      }
-
       // expose only transport failures to queue retry classification
       if (sourceError) {
-        finish({ success: false, isRequestError: true, error: sourceError })
+        failBody(sourceError)
       } else {
+        clearIdleTimer()
         finish({ success: false })
+        void closeDownloadResponseBody(inputStream)
       }
     })
     // report approximate transfer progress
@@ -441,16 +372,14 @@ async function runPodcastFfmpeg(podcastEpisodeDownload, inputStream, outputPath,
     })
     // complete only after the response body reached its end
     ffmpeg.on('end', () => {
-      // keep an existing failure when child completion races cancellation
+      // ignore completion after a source failure
       if (bodyFailure) {
-        finish({ success: false, isRequestError: true, error: bodyFailure })
         return
       }
       // reject a child that stopped before consuming the response body
-      if (!bodyEnded && !inputStream.readableEnded) {
+      if (!inputStream.readableEnded) {
         const error = createPodcastBodyError('Podcast response ended before completion', 'ERR_STREAM_PREMATURE_CLOSE')
         failBody(error)
-        finish({ success: false, isRequestError: true, error })
         return
       }
 
@@ -463,13 +392,10 @@ async function runPodcastFfmpeg(podcastEpisodeDownload, inputStream, outputPath,
     // convert synchronous command setup failures to a normal result
     try {
       ffmpeg.run()
-    } catch (error) {
-      intentionalBodyClose = true
-      // close a response body that ffmpeg never consumed
-      if (!inputStream.destroyed) {
-        inputStream.destroy()
-      }
+    } catch {
+      clearIdleTimer()
       finish({ success: false })
+      void closeDownloadResponseBody(inputStream)
     }
   })
 }
@@ -482,7 +408,9 @@ module.exports.runPodcastFfmpeg = runPodcastFfmpeg
  * @param {string} [outputPath=podcastEpisodeDownload.targetPath]
  * @returns {Promise<{success: boolean, isRequestError?: boolean, error?: Error}>}
  */
+// enforce the same finite timeout before headers and while streaming
 async function downloadPodcastEpisode(podcastEpisodeDownload, outputPath = podcastEpisodeDownload.targetPath) {
+  const idleTimeout = getPodcastDownloadIdleTimeout()
   // some podcasts fail due to user agent strings
   // see: https://github.com/advplyr/audiobookshelf/issues/3246 (requires iTMS user agent)
   // see: https://github.com/advplyr/audiobookshelf/issues/4401 (requires no iTMS user agent)
@@ -502,7 +430,7 @@ async function downloadPodcastEpisode(podcastEpisodeDownload, outputPath = podca
           Accept: '*/*',
           'User-Agent': userAgent
         },
-        timeout: global.PodcastDownloadTimeout,
+        timeout: idleTimeout,
         httpAgent: global.DisableSsrfRequestFilter?.(podcastEpisodeDownload.url) ? null : ssrfFilter(podcastEpisodeDownload.url),
         httpsAgent: global.DisableSsrfRequestFilter?.(podcastEpisodeDownload.url) ? null : ssrfFilter(podcastEpisodeDownload.url)
       })
@@ -515,9 +443,7 @@ async function downloadPodcastEpisode(podcastEpisodeDownload, outputPath = podca
 
       const rejectedBody = error.response?.data
       // dispose streaming error responses resolved by the adapter
-      if (rejectedBody?.destroy) {
-        await closePodcastInputStream(rejectedBody)
-      }
+      await closeDownloadResponseBody(rejectedBody)
 
       // log the final connection failure with its cause
       if (userAgent === userAgents[userAgents.length - 1]) {
@@ -535,7 +461,7 @@ async function downloadPodcastEpisode(podcastEpisodeDownload, outputPath = podca
     }
   }
 
-  return runPodcastFfmpeg(podcastEpisodeDownload, getDownloadResponseBody(response), outputPath)
+  return runPodcastFfmpeg(podcastEpisodeDownload, getDownloadResponseBody(response), outputPath, { idleTimeout })
 }
 module.exports.downloadPodcastEpisode = downloadPodcastEpisode
 

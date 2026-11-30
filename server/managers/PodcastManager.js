@@ -159,12 +159,13 @@ class PodcastManager {
   // hold the slot across transfer, registration and resource cleanup
   async runDownloadAttempt(download) {
     let task
-    const attempt = { dir: null, ignoringDir: false, stagingDir: null, finalFile: null, episodeInserted: false }
+    const attempt = { ignoredDir: null, stagingDir: null, finalFile: null, episodeInserted: false }
     let success = false
     let retryAt = null
 
     try {
       download.setStarted()
+      // keep the task handle even if announcing it throws
       task = new Task()
       task.setData(
         'download-podcast-episode',
@@ -181,62 +182,60 @@ class PodcastManager {
       this.emitDownloadEvent('episode_download_started', download.toJSONForClient())
 
       const dir = download.libraryItem.path
-      attempt.dir = dir
       Watcher.addIgnoreDir(dir)
-      attempt.ignoringDir = true
-      // create only this podcast folder, not missing library parents
+      attempt.ignoredDir = dir
+      // create the podcast folder only if it is missing
       if (!(await fs.pathExists(dir))) {
         try {
           await fs.mkdir(dir)
         } catch (error) {
-          // another operation may have created the folder in the meantime
+          // another operation may have created the folder
           if (error.code !== 'EEXIST') throw error
         }
       }
       attempt.stagingDir = await fs.mkdtemp(Path.join(dir, '.abs-podcast-'))
-
-      let stagedPath = Path.join(attempt.stagingDir, `tagged.${download.fileExtension}`)
+      const stagedPath = Path.join(attempt.stagingDir, `episode.${download.fileExtension}`)
       const tagged = await ffmpegHelpers.downloadPodcastEpisode(download, stagedPath)
-      let audioFile = tagged.success ? await this.probeStagedPodcastAudio(stagedPath) : null
 
       // request failures bypass the inline compatibility fallback
       if (tagged.isRequestError) {
         retryAt = this.getDownloadRetryAt(download, tagged.error)
-      } else if (!audioFile) {
-        // processing errors can still succeed without tagging in this attempt
+        return
+      }
+
+      let audioFile = tagged.success ? await this.probeStagedPodcastAudio(stagedPath) : null
+      // retry without tagging if ffmpeg did not produce usable audio
+      if (!audioFile) {
         Logger.info('[PodcastManager] Retrying episode download without tagging')
-        stagedPath = Path.join(attempt.stagingDir, `untagged.${download.fileExtension}`)
-        let transferred = false
         try {
+          // the tagged writer has closed, so the fallback can reuse its path
           await fileUtils.downloadFile(download.url, stagedPath, null, { idleTimeout: fileUtils.getPodcastDownloadIdleTimeout() })
-          transferred = true
         } catch (error) {
           retryAt = this.getDownloadRetryAt(download, error)
           Logger.error(`[PodcastManager] Untagged episode download failed (${error?.response?.status || error?.code || 'unknown'})`)
+          return
         }
-        // never probe a failed transfer's staging file
-        if (transferred) audioFile = await this.probeStagedPodcastAudio(stagedPath)
+        audioFile = await this.probeStagedPodcastAudio(stagedPath)
       }
 
-      // only verified media can be published and registered
-      if (audioFile) {
-        const libraryItem = await Database.libraryItemModel.getExpandedById(download.libraryItemId)
-        // a deleted podcast no longer has an episode target
-        if (!libraryItem) throw new Error('Podcast library item no longer exists')
+      // skip publication if neither transfer produced valid audio
+      if (!audioFile) return
+      const libraryItem = await Database.libraryItemModel.getExpandedById(download.libraryItemId)
+      // a deleted podcast no longer has an episode target
+      if (!libraryItem) throw new Error('Podcast library item no longer exists')
 
-        await this.publishPodcastDownload(download, attempt, stagedPath)
-        const libraryFile = new LibraryFile()
-        await libraryFile.setDataFromPath(download.targetPath, download.targetRelPath)
-        audioFile.ino = libraryFile.ino
-        audioFile.metadata = libraryFile.metadata.clone()
+      attempt.finalFile = await this.publishPodcastDownload(download, stagedPath)
+      const libraryFile = new LibraryFile()
+      await libraryFile.setDataFromPath(download.targetPath, download.targetRelPath)
+      audioFile.ino = libraryFile.ino
+      audioFile.metadata = libraryFile.metadata.clone()
 
-        const podcastEpisode = await Database.podcastEpisodeModel.createFromRssPodcastEpisode(download.rssPodcastEpisode, libraryItem.media.id, audioFile)
-        // keep audio once the database row references it
-        attempt.episodeInserted = true
-        await this.finishPodcastEpisodeRegistration(download, libraryItem, libraryFile, podcastEpisode)
-        success = true
-        Logger.info(`[PodcastManager] Successfully downloaded podcast episode "${download.episodeTitle}"`)
-      }
+      const podcastEpisode = await Database.podcastEpisodeModel.createFromRssPodcastEpisode(download.rssPodcastEpisode, libraryItem.media.id, audioFile)
+      // keep audio once the database row references it
+      attempt.episodeInserted = true
+      await this.finishPodcastEpisodeRegistration(download, libraryItem, libraryFile, podcastEpisode)
+      success = true
+      Logger.info(`[PodcastManager] Successfully downloaded podcast episode "${download.episodeTitle}"`)
     } catch (error) {
       Logger.error('[PodcastManager] Podcast download attempt failed', error)
     } finally {
@@ -256,7 +255,7 @@ class PodcastManager {
   }
 
   // expose complete staged audio without replacing another writer's file
-  async publishPodcastDownload(download, attempt, stagedPath) {
+  async publishPodcastDownload(download, stagedPath) {
     const stagedFile = await fs.lstat(stagedPath, { bigint: true })
     // try the usual name first and bound any unexpected collision series
     for (let collision = 0; collision < 10; collision++) {
@@ -273,8 +272,7 @@ class PodcastManager {
         continue
       }
 
-      attempt.finalFile = { path, identity: stagedFile }
-      return
+      return { path, identity: stagedFile }
     }
     throw new Error('Could not publish podcast audio under a unique name')
   }
@@ -322,23 +320,17 @@ class PodcastManager {
   async releasePodcastDownloadFiles(attempt) {
     const finalFile = attempt.finalFile
     // pin the original inode until cleanup of the public path finishes
-    if (finalFile && !attempt.episodeInserted) await this.removeUnregisteredPodcastAudio(finalFile, attempt.dir)
+    if (finalFile && !attempt.episodeInserted) await this.removeUnregisteredPodcastAudio(finalFile, attempt.ignoredDir)
 
     // staging is private even if removal fails
-    if (attempt.stagingDir) {
-      try {
-        await fs.remove(attempt.stagingDir)
-      } catch (error) {
-        Logger.error('[PodcastManager] Could not remove podcast download staging directory', error)
-      }
-    }
+    if (attempt.stagingDir) await removeFile(attempt.stagingDir)
     // stop ignoring a final path once file cleanup is done
     if (finalFile) Watcher.ignoreFilePathsDownloading.delete(finalFile.path)
 
     // keep the watcher's normal post-download grace
-    if (attempt.ignoringDir) {
+    if (attempt.ignoredDir) {
       try {
-        Watcher.removeIgnoreDir(attempt.dir)
+        Watcher.removeIgnoreDir(attempt.ignoredDir)
       } catch (error) {
         Logger.error('[PodcastManager] Could not release podcast folder watcher exclusion', error)
       }

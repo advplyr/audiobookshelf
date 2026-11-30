@@ -2,69 +2,42 @@ const { expect } = require('chai')
 const sinon = require('sinon')
 const Watcher = require('../../server/Watcher')
 
-// verify delayed directory releases
-describe('Watcher ignore directories', () => {
-  let clock
+// exercise the watcher's podcast grace periods
+describe('Watcher', () => {
+  // cover independent grace periods and cancellation on reacquisition
+  it('releases each podcast directory independently unless it is reacquired', () => {
+    const sandbox = sinon.createSandbox()
+    const clock = sandbox.useFakeTimers()
+    sandbox.stub(Watcher, 'ignoreDirs').value([])
+    sandbox.stub(Watcher, 'removeFromIgnoreTimers').value(new Map())
+    const first = '/podcasts/first'
+    const second = '/podcasts/second'
+    const reacquired = '/podcasts/reacquired'
 
-  // reset singleton state
-  beforeEach(() => {
-    clock = sinon.useFakeTimers()
-    Watcher.ignoreDirs = []
-    Watcher.removeFromIgnoreTimers.clear()
-  })
+    try {
+      Watcher.addIgnoreDir(first)
+      Watcher.addIgnoreDir(second)
+      Watcher.addIgnoreDir(reacquired)
+      Watcher.removeIgnoreDir(first)
+      Watcher.removeIgnoreDir(reacquired)
+      clock.tick(1000)
+      Watcher.removeIgnoreDir(second)
 
-  // release fake timers
-  afterEach(() => {
-    // cancel pending releases
-    for (const timer of Watcher.removeFromIgnoreTimers.values()) clearTimeout(timer)
-    Watcher.removeFromIgnoreTimers.clear()
-    Watcher.ignoreDirs = []
-    clock.restore()
-  })
+      clock.tick(3999)
+      Watcher.addIgnoreDir(`${reacquired}/`)
+      expect(Watcher.ignoreDirs).to.have.members([first, second, reacquired])
 
-  // release each directory independently
-  it('keeps independent grace periods for different directories', () => {
-    Watcher.addIgnoreDir('/podcasts/first')
-    Watcher.addIgnoreDir('/podcasts/second')
+      clock.tick(1)
+      expect(Watcher.ignoreDirs).to.have.members([second, reacquired])
+      clock.tick(1000)
+      expect(Watcher.ignoreDirs).to.deep.equal([reacquired])
 
-    Watcher.removeIgnoreDir('/podcasts/first')
-    clock.tick(1000)
-    Watcher.removeIgnoreDir('/podcasts/second')
-
-    clock.tick(3999)
-    expect(Watcher.ignoreDirs).to.have.members(['/podcasts/first', '/podcasts/second'])
-
-    clock.tick(1)
-    expect(Watcher.ignoreDirs).to.deep.equal(['/podcasts/second'])
-    expect(Watcher.removeFromIgnoreTimers.has('/podcasts/first')).to.equal(false)
-
-    clock.tick(1000)
-    expect(Watcher.ignoreDirs).to.deep.equal([])
-    expect(Watcher.removeFromIgnoreTimers.size).to.equal(0)
-  })
-
-  // preserve a normalized reacquired directory
-  it('cancels only the matching pending release when a directory is reacquired', () => {
-    Watcher.addIgnoreDir('/podcasts/first/')
-    Watcher.addIgnoreDir('/podcasts/second')
-    Watcher.removeIgnoreDir('/podcasts/first')
-    Watcher.removeIgnoreDir('/podcasts/second')
-
-    clock.tick(4000)
-    Watcher.addIgnoreDir('/podcasts/first/')
-
-    expect(Watcher.removeFromIgnoreTimers.has('/podcasts/first')).to.equal(false)
-    expect(Watcher.removeFromIgnoreTimers.has('/podcasts/second')).to.equal(true)
-
-    clock.tick(1000)
-    expect(Watcher.ignoreDirs).to.deep.equal(['/podcasts/first'])
-
-    Watcher.removeIgnoreDir('/podcasts/first/')
-    clock.tick(4999)
-    expect(Watcher.ignoreDirs).to.deep.equal(['/podcasts/first'])
-
-    clock.tick(1)
-    expect(Watcher.ignoreDirs).to.deep.equal([])
-    expect(Watcher.removeFromIgnoreTimers.size).to.equal(0)
+      Watcher.removeIgnoreDir(reacquired)
+      clock.tick(5000)
+      expect(Watcher.removeFromIgnoreTimers.size).to.equal(0)
+      expect(Watcher.ignoreDirs).to.deep.equal([])
+    } finally {
+      sandbox.restore()
+    }
   })
 })

@@ -321,9 +321,7 @@ async function pipelineDownloadStream(source, destination, { idleTimeout = 0, on
   // remember the first failing side
   const setErrorOrigin = (origin) => {
     // keep the original failure owner
-    if (!errorOrigin) {
-      errorOrigin = origin
-    }
+    if (!errorOrigin) errorOrigin = origin
   }
 
   // classify source errors before pipeline tears down the sink
@@ -331,9 +329,7 @@ async function pipelineDownloadStream(source, destination, { idleTimeout = 0, on
   // classify premature source closure
   const onSourceClose = () => {
     // an incomplete readable closed first
-    if (!source.readableEnded) {
-      setErrorOrigin('source')
-    }
+    if (!source.readableEnded) setErrorOrigin('source')
   }
   // stop watching the network after the entire response has arrived
   const onSourceEnd = () => clearTimeout(idleTimer)
@@ -342,9 +338,7 @@ async function pipelineDownloadStream(source, destination, { idleTimeout = 0, on
   // classify premature sink closure
   const onDestinationClose = () => {
     // an incomplete writable closed first
-    if (!destination.writableFinished) {
-      setErrorOrigin('destination')
-    }
+    if (!destination.writableFinished) setErrorOrigin('destination')
   }
 
   source.on('error', onSourceError)
@@ -353,14 +347,8 @@ async function pipelineDownloadStream(source, destination, { idleTimeout = 0, on
   destination.on('error', onDestinationError)
   destination.on('close', onDestinationClose)
 
-  // restart the no-progress timer
-  const resetIdleTimer = () => {
-    // skip watchdogs for generic downloads
-    if (!(idleTimeout > 0)) {
-      return
-    }
-
-    clearTimeout(idleTimer)
+  // start the watchdog only when requested
+  if (idleTimeout > 0) {
     idleTimer = setTimeout(() => {
       const error = new Error(`Podcast download made no progress for ${idleTimeout}ms`)
       error.code = 'PODCAST_DOWNLOAD_IDLE'
@@ -372,9 +360,9 @@ async function pipelineDownloadStream(source, destination, { idleTimeout = 0, on
   const progress = new Transform({
     // track chunks without putting the source into flowing mode early
     transform(chunk, encoding, callback) {
-      resetIdleTimer()
+      idleTimer?.refresh()
 
-      // report progress when requested
+      // convert progress callback failures into pipeline errors
       try {
         onProgress?.(chunk)
         callback(null, chunk)
@@ -384,17 +372,11 @@ async function pipelineDownloadStream(source, destination, { idleTimeout = 0, on
     }
   })
 
-  resetIdleTimer()
-
   try {
     await pipeline(source, progress, destination)
   } catch (error) {
     // source failures are safe candidates for manager-level retry
-    if (errorOrigin === 'source' || error.code === 'PODCAST_DOWNLOAD_IDLE') {
-      error.podcastDownloadRetryable = true
-    } else {
-      error.podcastDownloadRetryable = false
-    }
+    error.podcastDownloadRetryable = errorOrigin === 'source' || error.code === 'PODCAST_DOWNLOAD_IDLE'
     throw error
   } finally {
     clearTimeout(idleTimer)
@@ -405,10 +387,14 @@ async function pipelineDownloadStream(source, destination, { idleTimeout = 0, on
     destination.removeListener('close', onDestinationClose)
   }
 }
-module.exports.pipelineDownloadStream = pipelineDownloadStream
 
-// close an unused response before the caller can start another transfer
-async function destroyResponseBody(body) {
+/**
+ * close a response body before another transfer starts.
+ *
+ * @param {import('stream').Readable} body
+ * @returns {Promise<void>}
+ */
+async function closeDownloadResponseBody(body) {
   // ignore non-stream responses and completed teardown
   if (!body?.destroy || body.closed) return
 
@@ -424,6 +410,7 @@ async function destroyResponseBody(body) {
     body.destroy()
   })
 }
+module.exports.closeDownloadResponseBody = closeDownloadResponseBody
 
 /**
  * decode supported encodings without losing the raw response lifecycle
@@ -451,6 +438,7 @@ module.exports.getDownloadResponseBody = getDownloadResponseBody
  * @param {{ idleTimeout?: number }} [options]
  * @returns {Promise<void>}
  */
+// preserve the generic request timeout when no podcast timeout is provided
 module.exports.downloadFile = async (url, filepath, contentTypeFilter = null, { idleTimeout = 0 } = {}) => {
   Logger.debug(`[fileUtils] Downloading file to ${filepath}`)
 
@@ -464,12 +452,12 @@ module.exports.downloadFile = async (url, filepath, contentTypeFilter = null, { 
       headers: {
         'User-Agent': 'audiobookshelf (+https://audiobookshelf.org)'
       },
-      timeout: 30000,
+      timeout: idleTimeout > 0 ? idleTimeout : 30_000,
       httpAgent: global.DisableSsrfRequestFilter?.(url) ? null : ssrfFilter(url),
       httpsAgent: global.DisableSsrfRequestFilter?.(url) ? null : ssrfFilter(url)
     })
   } catch (error) {
-    await destroyResponseBody(error.response?.data)
+    await closeDownloadResponseBody(error.response?.data)
     Logger.error(`[fileUtils] Request failed for download "${filepath}" (${error.response?.status || error.code || 'unknown'})`)
     throw error
   }
@@ -502,7 +490,7 @@ module.exports.downloadFile = async (url, filepath, contentTypeFilter = null, { 
       }
     })
   } catch (error) {
-    await destroyResponseBody(response.data)
+    await closeDownloadResponseBody(response.data)
     Logger.error(`[fileUtils] Failed to download file "${filepath}"`, error)
     throw error
   }

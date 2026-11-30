@@ -387,12 +387,9 @@ class FolderWatcher extends EventEmitter {
    */
   addIgnoreDir(path) {
     path = this.cleanDirPath(path)
-    const pendingRemoval = this.removeFromIgnoreTimers.get(path)
     // preserve a reacquired directory
-    if (pendingRemoval) {
-      clearTimeout(pendingRemoval)
-      this.removeFromIgnoreTimers.delete(path)
-    }
+    clearTimeout(this.removeFromIgnoreTimers.get(path))
+    this.removeFromIgnoreTimers.delete(path)
     // avoid duplicate ignore entries
     if (this.ignoreDirs.includes(path)) {
       return
@@ -416,9 +413,8 @@ class FolderWatcher extends EventEmitter {
       return
     }
 
-    const pendingRemoval = this.removeFromIgnoreTimers.get(path)
     // replace only this path's grace period
-    if (pendingRemoval) clearTimeout(pendingRemoval)
+    clearTimeout(this.removeFromIgnoreTimers.get(path))
 
     const removalTimer = setTimeout(() => {
       // ignore callbacks replaced or cancelled later

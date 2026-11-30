@@ -85,16 +85,6 @@ module.exports = function (proto) {
    * @param {String|null} stderr ffmpeg stderr
    */
 
-  /**
-   * emitted after the spawned ffmpeg process and its stdio have closed.
-   *
-   * this differs from the error event, which may be emitted before a process
-   * killed for an input stream error has released its output file.
-   *
-   * @event FfmpegCommand#processClose
-   * @param {Number|null} code process exit code
-   * @param {String|null} signal process exit signal
-   */
 
   /**
    * Spawn an ffmpeg process
@@ -371,12 +361,9 @@ module.exports = function (proto) {
         cb(null, args);
       },
 
-      // add experimental flags only when the encoder lookup succeeds
+      // Add "-strict experimental" option where needed
       function (args, cb) {
-        // propagate failure if a cold capability probe was canceled
         self.availableEncoders(function (err, encoders) {
-          // no encoder list is available on failure
-          if (err) return cb(err);
           for (var i = 0; i < args.length; i++) {
             if (args[i] === '-acodec' || args[i] === '-vcodec') {
               i++;
@@ -464,7 +451,6 @@ module.exports = function (proto) {
           return emitEnd(cancelError);
         }
 
-        // report normal preparation failures
         if (err) {
           return emitEnd(err);
         }
@@ -481,19 +467,7 @@ module.exports = function (proto) {
 
           function processCB(ffmpegProc, stdoutRing, stderrRing) {
             self.ffmpegProc = ffmpegProc;
-
-            // expose actual child closure after stdio release
-            ffmpegProc.once('close', function (code, signal) {
-              self.emit('processClose', code, signal);
-            });
-
             self.emit('start', 'ffmpeg ' + args.join(' '));
-
-            // honor cancellation requested while ffmpeg was preparing
-            if (self._cancelSignal) {
-              ffmpegProc.kill(self._cancelSignal);
-              return;
-            }
 
             // Pipe input stream if any
             if (inputStream) {

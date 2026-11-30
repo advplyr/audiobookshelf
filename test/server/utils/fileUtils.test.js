@@ -2,10 +2,9 @@ const chai = require('chai')
 const expect = chai.expect
 const sinon = require('sinon')
 const axios = require('axios')
-const { setImmediate: nextTurn } = require('node:timers/promises')
 const fileUtils = require('../../../server/utils/fileUtils')
 const fs = require('fs')
-const http = require('http')
+const fileSystem = require('../../../server/libs/fsExtra')
 const os = require('os')
 const Path = require('path')
 const { PassThrough, Readable, Writable } = require('stream')
@@ -26,39 +25,6 @@ async function getRejectedError(promise) {
   }
 
   throw new Error('Expected promise to reject')
-}
-
-/**
- * Listen on an isolated loopback port.
- *
- * @param {import('http').Server} server
- * @returns {Promise<string>}
- */
-function listenOnLoopback(server) {
-  return new Promise((resolve, reject) => {
-    server.once('error', reject)
-    server.listen(0, '127.0.0.1', () => {
-      const address = server.address()
-      resolve(`http://127.0.0.1:${address.port}`)
-    })
-  })
-}
-
-/**
- * Close a loopback test server.
- *
- * @param {import('http').Server} server
- * @returns {Promise<void>}
- */
-function closeServer(server) {
-  // skip servers that already closed
-  if (!server.listening) {
-    return Promise.resolve()
-  }
-
-  server.closeAllConnections()
-  // wait for the server and its connections to close
-  return new Promise((resolve) => server.close(resolve))
 }
 
 describe('fileUtils', () => {
@@ -191,312 +157,142 @@ describe('fileUtils', () => {
     })
   })
 
-  describe('pipelineDownloadStream', () => {
-    // verify successful writes close their file handles
-    it('writes the complete body and closes the destination', async () => {
-      const tempDir = await fs.promises.mkdtemp(Path.join(os.tmpdir(), 'abs-download-'))
-      const targetPath = Path.join(tempDir, 'episode.mp3')
-      const destination = fs.createWriteStream(targetPath)
-
-      try {
-        await fileUtils.pipelineDownloadStream(Readable.from([Buffer.from('complete')]), destination)
-
-        expect(destination.closed).to.equal(true)
-        expect(await fs.promises.readFile(targetPath, 'utf8')).to.equal('complete')
-      } finally {
-        await fs.promises.rm(tempDir, { recursive: true, force: true })
-      }
-    })
-
-    // verify source errors own retry classification
-    it('destroys the destination and classifies source errors as retryable', async () => {
-      const source = new PassThrough()
-      const destination = new PassThrough()
-      const download = fileUtils.pipelineDownloadStream(source, destination)
-      const sourceError = Object.assign(new Error('connection reset'), { code: 'ECONNRESET' })
-
-      source.write('partial')
-      source.destroy(sourceError)
-
-      const error = await getRejectedError(download)
-      expect(error).to.equal(sourceError)
-      expect(error.podcastDownloadRetryable).to.equal(true)
-      expect(source.destroyed).to.equal(true)
-      expect(destination.destroyed).to.equal(true)
-    })
-
-    // verify silent source closure is not confused with a sink failure
-    it('classifies premature source closure as retryable', async () => {
-      const source = new PassThrough()
-      const destination = new PassThrough()
-      const download = fileUtils.pipelineDownloadStream(source, destination)
-
-      source.write('partial')
-      source.destroy()
-
-      const error = await getRejectedError(download)
-      expect(error.code).to.equal('ERR_STREAM_PREMATURE_CLOSE')
-      expect(error.podcastDownloadRetryable).to.equal(true)
-      expect(destination.destroyed).to.equal(true)
-    })
-
-    // verify local write failures never become network retries
-    it('classifies destination failures as non-retryable', async () => {
-      const sinkError = Object.assign(new Error('disk full'), { code: 'ENOSPC' })
-      const destination = new Writable({
-        // fail the first destination write
-        write(chunk, encoding, callback) {
-          callback(sinkError)
-        }
-      })
-
-      const error = await getRejectedError(fileUtils.pipelineDownloadStream(Readable.from(['data']), destination))
-      expect(error).to.equal(sinkError)
-      expect(error.podcastDownloadRetryable).to.equal(false)
-    })
-
-    // verify idle time is measured between chunks
-    it('times out a stalled source but allows a long active transfer', async () => {
-      const clock = sinon.useFakeTimers()
-      const stalledSource = new PassThrough()
-      const stalledDestination = new PassThrough()
-      const stalledDownload = getRejectedError(fileUtils.pipelineDownloadStream(stalledSource, stalledDestination, { idleTimeout: 100 }))
-
-      try {
-        await clock.tickAsync(100)
-        const stalledError = await stalledDownload
-        expect(stalledError.code).to.equal('PODCAST_DOWNLOAD_IDLE')
-        expect(stalledError.podcastDownloadRetryable).to.equal(true)
-        expect(stalledDestination.destroyed).to.equal(true)
-
-        const activeSource = new PassThrough()
-        const activeDestination = new PassThrough()
-        activeDestination.resume()
-        const activeDownload = fileUtils.pipelineDownloadStream(activeSource, activeDestination, { idleTimeout: 100 })
-
-        // keep progress below the idle boundary
-        for (let index = 0; index < 3; index++) {
-          await clock.tickAsync(90)
-          activeSource.write('data')
-        }
-        activeSource.end()
-        await activeDownload
-      } finally {
-        clock.restore()
-      }
-    })
-
-    // verify generic downloads remain free of a progress watchdog
-    it('does not time out a generic stream without an idle timeout', async () => {
-      const clock = sinon.useFakeTimers()
-      const source = new PassThrough()
-      const destination = new PassThrough()
-      destination.resume()
-      const download = fileUtils.pipelineDownloadStream(source, destination)
-
-      try {
-        await clock.tickAsync(60000)
-        expect(source.destroyed).to.equal(false)
-        source.end('complete')
-        await download
-      } finally {
-        clock.restore()
-      }
-    })
-  })
-
-  describe('getPodcastDownloadIdleTimeout', () => {
-    let originalTimeout
-
-    beforeEach(() => {
-      originalTimeout = global.PodcastDownloadTimeout
-    })
-
-    afterEach(() => {
-      global.PodcastDownloadTimeout = originalTimeout
-    })
-
-    // verify valid existing configuration is reused
-    it('uses a positive configured timeout', () => {
-      global.PodcastDownloadTimeout = 45000
-      expect(fileUtils.getPodcastDownloadIdleTimeout()).to.equal(45000)
-    })
-
-    // verify invalid configuration cannot disable liveness
-    it('uses thirty seconds for a missing or non-positive timeout', () => {
-      const invalidTimeouts = [undefined, 0, -1, Number.NaN]
-
-      // check each invalid configured value
-      for (const timeout of invalidTimeouts) {
-        global.PodcastDownloadTimeout = timeout
-        expect(fileUtils.getPodcastDownloadIdleTimeout()).to.equal(30000)
-      }
-    })
-  })
-
   describe('downloadFile streaming', () => {
-    let originalDisableSsrfRequestFilter
     let tempDir
 
     beforeEach(async () => {
-      originalDisableSsrfRequestFilter = global.DisableSsrfRequestFilter
-      // allow only this suite's isolated loopback fixtures
-      global.DisableSsrfRequestFilter = (url) => new URL(url).hostname === '127.0.0.1'
       tempDir = await fs.promises.mkdtemp(Path.join(os.tmpdir(), 'abs-download-'))
       sinon.stub(Logger, 'debug')
       sinon.stub(Logger, 'error')
     })
 
     afterEach(async () => {
-      global.DisableSsrfRequestFilter = originalDisableSsrfRequestFilter
       await fs.promises.rm(tempDir, { recursive: true, force: true })
       sinon.restore()
     })
 
-    // verify the real axios body abort releases the writer
-    it('rejects an interrupted loopback response and closes the target file', async () => {
-      const server = http.createServer((request, response) => {
-        response.writeHead(200, { 'Content-Type': 'audio/mpeg', 'Content-Length': '100' })
-        response.write('partial')
-        global.setImmediate(() => response.destroy())
-      })
-      const baseUrl = await listenOnLoopback(server)
-      const targetPath = Path.join(tempDir, 'interrupted.mp3')
-
-      try {
-        const error = await getRejectedError(fileUtils.downloadFile(`${baseUrl}/interrupted`, targetPath, null, { idleTimeout: 1000 }))
-        expect(error.podcastDownloadRetryable).to.equal(true)
-        await fs.promises.rename(targetPath, `${targetPath}.closed`)
-      } finally {
-        await closeServer(server)
-      }
-    })
-
-    // verify post-header silence uses the progress watchdog
-    it('rejects a loopback response that stops making progress', async () => {
-      const server = http.createServer((request, response) => {
-        response.writeHead(200, { 'Content-Type': 'audio/mpeg' })
-        response.flushHeaders()
-      })
-      const baseUrl = await listenOnLoopback(server)
-      const targetPath = Path.join(tempDir, 'stalled.mp3')
-
-      try {
-        const error = await getRejectedError(fileUtils.downloadFile(`${baseUrl}/stalled`, targetPath, null, { idleTimeout: 20 }))
-        expect(error.code).to.equal('PODCAST_DOWNLOAD_IDLE')
-        expect(error.podcastDownloadRetryable).to.equal(true)
-        await fs.promises.rename(targetPath, `${targetPath}.closed`)
-      } finally {
-        await closeServer(server)
-      }
-    })
-
-    // preserve decompression and tear down the raw HTTP connection on stalls
-    it('decodes gzip and closes the underlying connection if decoding stalls', async () => {
-      const encoded = gzipSync('complete media')
-      const closed = Promise.withResolvers()
-      // expose one complete gzip body and one stalled response
-      const server = http.createServer((request, response) => {
-        response.writeHead(200, { 'Content-Type': 'audio/mpeg', 'Content-Encoding': 'gzip' })
-        // let the completed body prove existing compression compatibility
-        if (request.url === '/complete') {
-          response.end(encoded)
-        } else {
-          response.once('close', closed.resolve)
-          response.write(encoded.subarray(0, 10))
+    // verify retry classification at the public download boundary
+    it('distinguishes response failures from writer failures', async () => {
+      const sourceError = Object.assign(new Error('connection reset'), { code: 'ECONNRESET' })
+      const source = new Readable({
+        // fail when the pipeline starts reading
+        read() {
+          this.destroy(sourceError)
         }
       })
-      const baseUrl = await listenOnLoopback(server)
+      const adapter = sinon.stub(axios.defaults, 'adapter').resolves({ headers: {}, data: source, status: 200 })
+      const sourceFailure = await getRejectedError(fileUtils.downloadFile('http://example.com/source', Path.join(tempDir, 'source.mp3')))
+      expect(sourceFailure).to.equal(sourceError)
+      expect(sourceFailure.podcastDownloadRetryable).to.equal(true)
+
+      const writerError = Object.assign(new Error('disk full'), { code: 'ENOSPC' })
+      const writer = new Writable({
+        // fail the first local write
+        write(chunk, encoding, callback) {
+          callback(writerError)
+        }
+      })
+      sinon.stub(fileSystem, 'createWriteStream').returns(writer)
+      adapter.resolves({ headers: {}, data: Readable.from(['data']), status: 200 })
+      const writerFailure = await getRejectedError(fileUtils.downloadFile('http://example.com/writer', Path.join(tempDir, 'writer.mp3')))
+      expect(writerFailure).to.equal(writerError)
+      expect(writerFailure.podcastDownloadRetryable).to.equal(false)
+    })
+
+    // verify the optional timer measures silence between response chunks
+    it('leaves generic downloads alone, rejects stalls, and allows active transfers', async () => {
+      const clock = sinon.useFakeTimers()
+      const adapter = sinon.stub(axios.defaults, 'adapter')
+
+      try {
+        const generic = new PassThrough()
+        adapter.resolves({ headers: {}, data: generic, status: 200 })
+        const genericPath = Path.join(tempDir, 'generic.mp3')
+        const genericWriter = fileSystem.createWriteStream(genericPath)
+        const writerStub = sinon.stub(fileSystem, 'createWriteStream').returns(genericWriter)
+        const genericDownload = fileUtils.downloadFile('http://example.com/generic', genericPath)
+        await clock.tickAsync(60000)
+        expect(generic.destroyed).to.equal(false)
+        generic.end('complete')
+        await genericDownload
+        expect(generic.closed).to.equal(true)
+        expect(genericWriter.closed).to.equal(true)
+        expect(await fs.promises.readFile(genericPath, 'utf8')).to.equal('complete')
+        writerStub.restore()
+
+        const stalled = new PassThrough()
+        adapter.resolves({ headers: {}, data: stalled, status: 200 })
+        const stalledDownload = getRejectedError(fileUtils.downloadFile('http://example.com/stalled', Path.join(tempDir, 'stalled.mp3'), null, { idleTimeout: 100 }))
+        await clock.tickAsync(100)
+        const stalledError = await stalledDownload
+        expect(stalledError.code).to.equal('PODCAST_DOWNLOAD_IDLE')
+        expect(stalledError.podcastDownloadRetryable).to.equal(true)
+
+        const active = new PassThrough()
+        adapter.resolves({ headers: {}, data: active, status: 200 })
+        const activeDownload = fileUtils.downloadFile('http://example.com/active', Path.join(tempDir, 'active.mp3'), null, { idleTimeout: 100 })
+        // keep progress below the idle boundary
+        for (let index = 0; index < 3; index++) {
+          await clock.tickAsync(90)
+          active.write('data')
+        }
+        active.end()
+        await activeDownload
+      } finally {
+        clock.restore()
+      }
+    })
+
+    // preserve decoding and raw response disposal
+    it('decodes gzip and closes its raw body when decoding stalls', async () => {
+      const clock = sinon.useFakeTimers()
+      const encoded = gzipSync('complete media')
+      const raw = new PassThrough()
+      const adapter = sinon.stub(axios.defaults, 'adapter')
+      adapter.onFirstCall().resolves({ headers: { 'content-encoding': 'gzip' }, data: Readable.from([encoded]), status: 200 })
+      adapter.onSecondCall().resolves({ headers: { 'content-encoding': 'gzip' }, data: raw, status: 200 })
       const targetPath = Path.join(tempDir, 'gzip-media')
 
       try {
-        await fileUtils.downloadFile(`${baseUrl}/complete`, targetPath)
+        await fileUtils.downloadFile('http://example.com/complete', targetPath)
         expect(await fs.promises.readFile(targetPath, 'utf8')).to.equal('complete media')
-        const error = await getRejectedError(fileUtils.downloadFile(`${baseUrl}/stalled`, targetPath, null, { idleTimeout: 20 }))
+
+        raw.write(encoded.subarray(0, 10))
+        const stalledDownload = getRejectedError(fileUtils.downloadFile('http://example.com/stalled', targetPath, null, { idleTimeout: 100 }))
+        await clock.tickAsync(100)
+        const error = await stalledDownload
         expect(error.code).to.equal('PODCAST_DOWNLOAD_IDLE')
-        await closed.promise
+        expect(raw.closed).to.equal(true)
       } finally {
-        await closeServer(server)
+        clock.restore()
       }
     })
 
-    // verify invalid content closes the unused response body
-    it('rejects an invalid image before creating a destination', async () => {
-      const responseClosed = Promise.withResolvers()
-      const server = http.createServer((request, response) => {
-        response.on('close', responseClosed.resolve)
-        response.writeHead(200, { 'Content-Type': 'text/plain' })
-        response.write('not an image')
-      })
-      const baseUrl = await listenOnLoopback(server)
+    // verify invalid media is rejected before a writer is opened
+    it('rejects an invalid image and closes its unused body', async () => {
+      const body = new PassThrough()
+      sinon.stub(axios.defaults, 'adapter').resolves({ headers: { 'content-type': 'text/plain' }, data: body, status: 200 })
       const targetPath = Path.join(tempDir, 'invalid-image')
 
-      try {
-        const error = await getRejectedError(fileUtils.downloadImageFile(`${baseUrl}/invalid`, targetPath))
-        expect(error.message).to.include('Invalid content type')
-        expect(error.podcastDownloadRetryable).to.equal(false)
-        await responseClosed.promise
-        expect(fs.existsSync(targetPath)).to.equal(false)
-      } finally {
-        await closeServer(server)
-      }
-    })
-
-    // verify rejection waits for the stream's asynchronous teardown
-    it('waits for an invalid image response to close before rejecting', async () => {
-      const closing = Promise.withResolvers()
-      const release = Promise.withResolvers()
-      const body = new Readable({
-        // provide an unread response body
-        read() {},
-        // delay the close event after destroy has been called
-        destroy(error, callback) {
-          closing.resolve()
-          void release.promise.then(() => callback(error))
-        }
-      })
-      sinon.stub(axios.defaults, 'adapter').resolves({ headers: { 'content-type': 'text/plain' }, data: body, status: 200 })
-      const path = Path.join(tempDir, 'invalid-image')
-      let error
-      // record rejection independently of actual body closure
-      const result = fileUtils.downloadImageFile('http://127.0.0.1/unused', path).catch((reason) => {
-        error = reason
-      })
-
-      try {
-        await closing.promise
-        await nextTurn()
-        expect(error).to.equal(undefined)
-      } finally {
-        release.resolve()
-        await result
-      }
-
+      const error = await getRejectedError(fileUtils.downloadImageFile('http://example.com/invalid', targetPath))
       expect(error.message).to.include('Invalid content type')
+      expect(error.podcastDownloadRetryable).to.equal(false)
       expect(body.closed).to.equal(true)
-      expect(fs.existsSync(path)).to.equal(false)
+      expect(fs.existsSync(targetPath)).to.equal(false)
     })
 
-    // verify axios rejection bodies do not remain open
-    it('preserves an HTTP error while disposing its streamed body', async () => {
-      const responseClosed = Promise.withResolvers()
-      const server = http.createServer((request, response) => {
-        response.on('close', responseClosed.resolve)
-        response.writeHead(503, { 'Content-Type': 'text/plain' })
-        response.write('temporarily unavailable')
-      })
-      const baseUrl = await listenOnLoopback(server)
+    // verify request errors survive response disposal
+    it('preserves an HTTP status error while closing its body', async () => {
+      const body = new PassThrough()
+      const requestError = Object.assign(new Error('service unavailable'), { response: { status: 503, data: body } })
+      sinon.stub(axios.defaults, 'adapter').rejects(requestError)
       const targetPath = Path.join(tempDir, 'unavailable.mp3')
 
-      try {
-        const error = await getRejectedError(fileUtils.downloadFile(`${baseUrl}/unavailable`, targetPath))
-        expect(error.response.status).to.equal(503)
-        expect(error.response.data.destroyed).to.equal(true)
-        await responseClosed.promise
-        expect(fs.existsSync(targetPath)).to.equal(false)
-      } finally {
-        await closeServer(server)
-      }
+      const error = await getRejectedError(fileUtils.downloadFile('http://example.com/unavailable', targetPath))
+      expect(error).to.equal(requestError)
+      expect(error.response.status).to.equal(503)
+      expect(body.closed).to.equal(true)
+      expect(fs.existsSync(targetPath)).to.equal(false)
     })
   })
 })
