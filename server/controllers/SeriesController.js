@@ -95,6 +95,10 @@ class SeriesController {
   async middleware(req, res, next) {
     const series = await Database.seriesModel.findByPk(req.params.id)
     if (!series) return res.sendStatus(404)
+    if (!req.user.checkCanAccessLibrary(series.libraryId)) {
+      Logger.warn(`[SeriesController] User "${req.user.username}" attempted to access series "${series.id}" without access to the library`)
+      return res.sendStatus(404)
+    }
 
     /**
      * Filter out any library items not accessible to user
