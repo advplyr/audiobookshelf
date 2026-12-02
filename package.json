@@ -10,6 +10,7 @@
     "dev": "nodemon --watch server --watch index.js --watch test --watch dev.js --ext js,ts --exec \"npm run build:server && node dist-server/index.js\" -- --dev",
     "start": "node dist-server/index.js",
     "start-dev": "node dist-server/index.js --prod-with-dev-env",
+    "start-unix": "npm run build:server && node scripts/unix-socket-dev.js",
     "client": "cd client && npm ci && npm run generate",
     "prod": "npm ci && npm run build:server && npm run start",
     "build-win": "node scripts/fetch-client-react-runtime.js --out dist/win/client-react && npm run build:server && pkg --config package.json -t node24-win-x64 -o ./dist/win/audiobookshelf -C GZip dist-server/index.js",
