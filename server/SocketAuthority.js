@@ -194,7 +194,11 @@ class SocketAuthority {
         })
 
         // Cover search streaming
-        socket.on('search_covers', (payload) => this.handleCoverSearch(socket, payload))
+        socket.on('search_covers', (payload) => {
+          this.handleCoverSearch(socket, payload).catch((error) => {
+            Logger.error('[SocketAuthority] search_covers failed', error)
+          })
+        })
         socket.on('cancel_cover_search', (requestId) => this.handleCancelCoverSearch(socket, requestId))
 
         // Logs
@@ -372,6 +376,10 @@ class SocketAuthority {
    * @param {Object} payload
    */
   async handleCoverSearch(socket, payload) {
+    if (!payload || typeof payload !== 'object') {
+      payload = {}
+    }
+
     const client = this.clients[socket.id]
     if (!client?.user) {
       Logger.error('[SocketAuthority] Unauthorized cover search request')
