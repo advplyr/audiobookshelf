@@ -15,6 +15,7 @@ const fileUtils = require('./utils/fileUtils')
 const { sweepUploadTempFiles } = require('./utils/fileUploadMiddleware')
 const { toNumber } = require('./utils/index')
 const { getRequestOrigin } = require('./utils/requestUtils')
+const jsonCompression = require('./utils/jsonCompression')
 const Logger = require('./Logger')
 
 const Auth = require('./Auth')
@@ -342,6 +343,8 @@ class Server {
     // Skip JSON parsing for internal-api routes
     router.use(/^(?!\/internal-api).*/, express.json({ limit: '10mb' }))
 
+    // Compress JSON API responses. Mounted before the API router so it also applies to responses served from ApiCacheManager.
+    router.use('/api', jsonCompression())
     router.use('/api', this.auth.ifAuthNeeded(this.authMiddleware.bind(this)), this.apiRouter.router)
     router.use('/hls', this.hlsRouter.router)
     router.use('/public', this.publicRouter.router)
