@@ -252,6 +252,7 @@ class ApiRouter {
     this.router.post('/podcasts/opml/create', PodcastController.bulkCreatePodcastsFromOpmlFeedUrls.bind(this))
     this.router.post('/podcasts/episodes/batch/get', PodcastController.batchGetEpisodes.bind(this))
     this.router.post('/podcasts/episodes/batch/update', PodcastController.batchUpdateEpisodes.bind(this))
+    this.router.post('/podcasts/episodes/batch/delete', PodcastController.batchDeleteEpisodes.bind(this))
     this.router.post('/podcasts/episodes/batch/download', PodcastController.batchDownloadEpisodes.bind(this))
     this.router.get('/podcasts/:id/checknew', PodcastController.middleware.bind(this), PodcastController.checkNewEpisodes.bind(this))
     this.router.get('/podcasts/:id/downloads', PodcastController.middleware.bind(this), PodcastController.getEpisodeDownloads.bind(this))
