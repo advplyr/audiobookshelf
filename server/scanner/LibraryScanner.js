@@ -7,6 +7,7 @@ const Database = require('../Database')
 const fs = require('../libs/fsExtra')
 const fileUtils = require('../utils/fileUtils')
 const scanUtils = require('../utils/scandir')
+const mediaFolderStructure = require('../utils/mediaFolderStructure')
 const { LogLevel, ScanResult } = require('../utils/constants')
 const libraryFilters = require('../utils/queries/libraryFilters')
 const TaskManager = require('../managers/TaskManager')
@@ -97,6 +98,7 @@ class LibraryScanner {
         if (library.isBook) {
           const newExtraData = library.extraData || {}
           newExtraData.lastScanMetadataPrecedence = metadataPrecedence
+          if (libraryScan.mediaFolderStructureMtimes) newExtraData.mediaFolderStructureMtimes = libraryScan.mediaFolderStructureMtimes
           library.extraData = newExtraData
           library.changed('extraData', true)
         }
@@ -149,10 +151,13 @@ class LibraryScanner {
     /** @type {LibraryItemScanData[]} */
     let libraryItemDataFound = []
 
+    // mediaFolderStructure.json mtimes found by this scan, saved on the library when the scan completes
+    if (libraryScan.library.isBook) libraryScan.mediaFolderStructureMtimes = {}
+
     // Scan each library folder
     for (let i = 0; i < libraryScan.libraryFolders.length; i++) {
       const folder = libraryScan.libraryFolders[i]
-      const itemDataFoundInFolder = await this.scanFolder(libraryScan.library, folder)
+      const itemDataFoundInFolder = await this.scanFolder(libraryScan.library, folder, libraryScan)
       libraryScan.addLog(LogLevel.INFO, `${itemDataFoundInFolder.length} item data found in folder "${folder.path}"`)
       libraryItemDataFound = libraryItemDataFound.concat(itemDataFoundInFolder)
     }
@@ -203,10 +208,12 @@ class LibraryScanner {
       } else {
         libraryItemDataFound = libraryItemDataFound.filter((lidf) => lidf !== libraryItemData)
         let libraryItemDataUpdated = await libraryItemData.checkLibraryItemData(existingLibraryItem, libraryScan)
-        if (libraryItemDataUpdated || forceRescan) {
-          if (forceRescan || libraryItemData.hasLibraryFileChanges || libraryItemData.hasPathChange) {
+        // A changed mediaFolderStructure.json forces only the items below it to be read again
+        const forceItemRescan = forceRescan || libraryItemData.folderStructureChanged
+        if (libraryItemDataUpdated || forceItemRescan) {
+          if (forceItemRescan || libraryItemData.hasLibraryFileChanges || libraryItemData.hasPathChange) {
             const { libraryItem, wasUpdated } = await LibraryItemScanner.rescanLibraryItemMedia(existingLibraryItem, libraryItemData, libraryScan.library.settings, libraryScan)
-            if (!forceRescan || wasUpdated) {
+            if (!forceItemRescan || wasUpdated) {
               libraryScan.resultsUpdated++
               libraryItemsUpdated.push(libraryItem)
             } else {
@@ -305,9 +312,10 @@ class LibraryScanner {
    * Get scan data for library folder
    * @param {import('../models/Library')} library
    * @param {import('../models/LibraryFolder')} folder
+   * @param {LibraryScan} [libraryScan] used for scan log entries
    * @returns {LibraryItemScanData[]}
    */
-  async scanFolder(library, folder) {
+  async scanFolder(library, folder, libraryScan = null) {
     const folderPath = fileUtils.filePathToPOSIX(folder.path)
 
     const pathExists = await fs.pathExists(folderPath)
@@ -316,8 +324,51 @@ class LibraryScanner {
       return []
     }
 
+    /** @type {Map} mediaFolderStructure.json files are read once per folder scan */
+    const folderStructureCache = new Map()
+    const folderStructureLog = (level, message) => {
+      if (level === 'error') Logger.error(message)
+      else if (level === 'warn') Logger.warn(message)
+      else Logger.info(message)
+      libraryScan?.addLog(level === 'error' ? LogLevel.ERROR : level === 'warn' ? LogLevel.WARN : LogLevel.INFO, message)
+    }
+    let defaultConfigResult = null
+    if (library.mediaType === 'book') {
+      defaultConfigResult = await mediaFolderStructure.ensureDefaultConfig(folderPath)
+      if (defaultConfigResult === 'created') {
+        libraryScan?.addLog(LogLevel.INFO, `Created default ${mediaFolderStructure.CONFIG_FILENAME} in "${folderPath}"`)
+      } else if (defaultConfigResult === 'failed') {
+        libraryScan?.addLog(LogLevel.WARN, `Unable to create default ${mediaFolderStructure.CONFIG_FILENAME} in "${folderPath}", using built-in folder parsing`)
+      }
+    }
+
     const fileItems = await fileUtils.recurseFiles(folderPath)
-    const libraryItemGrouping = scanUtils.groupFileItemsIntoLibraryItemDirs(library.mediaType, fileItems, library.settings.audiobooksOnly)
+    let groupingResolver = null
+    let changedConfigDirs = []
+    if (library.mediaType === 'book' && libraryScan?.mediaFolderStructureMtimes) {
+      // Config files added, changed or deleted since the last scan: re-read metadata of the books below them
+      const configName = mediaFolderStructure.CONFIG_FILENAME.toLowerCase()
+      const configFiles = []
+      for (const item of fileItems.filter((i) => i.name?.toLowerCase() === configName)) {
+        const stat = await fs.stat(item.fullpath).catch(() => null)
+        if (stat) configFiles.push({ relDir: item.reldirpath || '', filePath: item.fullpath, mtimeMs: stat.mtimeMs })
+      }
+      const previousMtimes = libraryScan.library.extraData?.mediaFolderStructureMtimes || {}
+      // The default config created by this scan matches the built-in parsing, it changes nothing
+      const ignorePaths = defaultConfigResult === 'created' ? [Path.posix.join(folderPath, mediaFolderStructure.CONFIG_FILENAME)] : []
+      const changes = mediaFolderStructure.getChangedConfigDirs(folderPath, configFiles, previousMtimes, ignorePaths)
+      changedConfigDirs = changes.changedDirs
+      Object.assign(libraryScan.mediaFolderStructureMtimes, changes.mtimes)
+      for (const dir of changedConfigDirs) {
+        libraryScan.addLog(LogLevel.INFO, `${mediaFolderStructure.CONFIG_FILENAME} changed in "${Path.posix.join(folderPath, dir)}", metadata of books below it will be read again`)
+      }
+    }
+    if (library.mediaType === 'book') {
+      // Full listing: config files are found without reading every folder
+      const dirRelPaths = [...new Set(fileItems.map((i) => i.reldirpath || ''))]
+      groupingResolver = await mediaFolderStructure.createGroupingResolver(folderPath, dirRelPaths, { cache: folderStructureCache, log: folderStructureLog, fileItems })
+    }
+    const libraryItemGrouping = scanUtils.groupFileItemsIntoLibraryItemDirs(library.mediaType, fileItems, library.settings.audiobooksOnly, false, groupingResolver)
 
     if (!Object.keys(libraryItemGrouping).length) {
       Logger.error(`Root path has no media folders: ${folderPath}`)
@@ -341,7 +392,7 @@ class LibraryScanner {
         fileObjs = await scanUtils.buildLibraryFile(folderPath, [libraryItemPath])
         isFile = true
       } else {
-        libraryItemData = scanUtils.getDataFromMediaDir(library.mediaType, folderPath, libraryItemPath)
+        libraryItemData = await scanUtils.getDataFromMediaDir(library.mediaType, folderPath, libraryItemPath, { folderStructureCache, log: folderStructureLog, groupingResolver })
         fileObjs = await scanUtils.buildLibraryFile(libraryItemData.path, libraryItemGrouping[libraryItemPath])
       }
 
@@ -352,22 +403,22 @@ class LibraryScanner {
         continue
       }
 
-      items.push(
-        new LibraryItemScanData({
-          libraryFolderId: folder.id,
-          libraryId: folder.libraryId,
-          mediaType: library.mediaType,
-          ino: libraryItemFolderStats.ino,
-          mtimeMs: libraryItemFolderStats.mtimeMs || 0,
-          ctimeMs: libraryItemFolderStats.ctimeMs || 0,
-          birthtimeMs: libraryItemFolderStats.birthtimeMs || 0,
-          path: libraryItemData.path,
-          relPath: libraryItemData.relPath,
-          isFile,
-          mediaMetadata: libraryItemData.mediaMetadata || null,
-          libraryFiles: fileObjs
-        })
-      )
+      const scanData = new LibraryItemScanData({
+        libraryFolderId: folder.id,
+        libraryId: folder.libraryId,
+        mediaType: library.mediaType,
+        ino: libraryItemFolderStats.ino,
+        mtimeMs: libraryItemFolderStats.mtimeMs || 0,
+        ctimeMs: libraryItemFolderStats.ctimeMs || 0,
+        birthtimeMs: libraryItemFolderStats.birthtimeMs || 0,
+        path: libraryItemData.path,
+        relPath: libraryItemData.relPath,
+        isFile,
+        mediaMetadata: libraryItemData.mediaMetadata || null,
+        libraryFiles: fileObjs
+      })
+      scanData.folderStructureChanged = !isFile && mediaFolderStructure.isAffectedByConfigChange(changedConfigDirs, libraryItemData.relPath)
+      items.push(scanData)
     }
     return items
   }
@@ -415,13 +466,20 @@ class LibraryScanner {
       const folder = library.libraryFolders[0]
 
       const filePathItems = folderGroups[folderId].fileUpdates.map((fileUpdate) => fileUtils.getFilePathItemFromFileUpdate(fileUpdate))
-      const fileUpdateGroup = scanUtils.groupFileItemsIntoLibraryItemDirs(library.mediaType, filePathItems, !!library.settings?.audiobooksOnly, true)
+      let groupingResolver = null
+      if (library.mediaType === 'book') {
+        // Only the changed files are known here, not the full listing, so no fileItems are passed and the config
+        // files are read from disk for the affected folders and their parents
+        const dirRelPaths = [...new Set(filePathItems.map((i) => i.reldirpath || ''))]
+        groupingResolver = await mediaFolderStructure.createGroupingResolver(fileUtils.filePathToPOSIX(folder.path), dirRelPaths, { log: (level, message) => Logger[level === 'error' ? 'error' : level === 'warn' ? 'warn' : 'info'](message) })
+      }
+      const fileUpdateGroup = scanUtils.groupFileItemsIntoLibraryItemDirs(library.mediaType, filePathItems, !!library.settings?.audiobooksOnly, true, groupingResolver)
 
       if (!Object.keys(fileUpdateGroup).length) {
         Logger.info(`[LibraryScanner] No important changes to scan for in folder "${folderId}"`)
         continue
       }
-      const folderScanResults = await this.scanFolderUpdates(library, folder, fileUpdateGroup)
+      const folderScanResults = await this.scanFolderUpdates(library, folder, fileUpdateGroup, groupingResolver)
       Logger.debug(`[LibraryScanner] Folder scan results`, folderScanResults)
 
       // Tally results to share with client
@@ -497,7 +555,7 @@ class LibraryScanner {
    * @param {Record<string, string[]>} fileUpdateGroup
    * @returns {Promise<Record<string,number>>}
    */
-  async scanFolderUpdates(library, folder, fileUpdateGroup) {
+  async scanFolderUpdates(library, folder, fileUpdateGroup, groupingResolver = null) {
     // Make sure library filter data is set
     //   this is used to check for existing authors & series
     await libraryFilters.getFilterData(library.mediaType, library.id)
@@ -568,10 +626,24 @@ class LibraryScanner {
       }
 
       // Check if book dir group is already an item
+      //   Exact path first. With mediaFolderStructure.json "subfolders": "split" a parent folder can be a separate
+      //   library item (its loose files), so parents with "split" are not candidates.
+      const folderPathPosix = fileUtils.filePathToPOSIX(folder.path)
+      const parentDirCandidates = potentialChildDirs.slice(1).filter((dirPath) => {
+        if (!groupingResolver?.hasGroupingConfig) return true
+        const relDir = Path.posix.relative(folderPathPosix, dirPath)
+        return groupingResolver.getOptions(relDir).subfolders !== 'split'
+      })
       let existingLibraryItem = await Database.libraryItemModel.findOneExpanded({
         libraryId: library.id,
-        path: potentialChildDirs
+        path: fullPath
       })
+      if (!existingLibraryItem && parentDirCandidates.length) {
+        existingLibraryItem = await Database.libraryItemModel.findOneExpanded({
+          libraryId: library.id,
+          path: parentDirCandidates
+        })
+      }
 
       let updatedLibraryItemDetails = {}
       if (!existingLibraryItem) {
