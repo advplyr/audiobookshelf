@@ -14,6 +14,7 @@ const LibraryItemScanner = require('./LibraryItemScanner')
 const LibraryScan = require('./LibraryScan')
 const LibraryItemScanData = require('./LibraryItemScanData')
 const Task = require('../objects/Task')
+const Limiter = require('../libs/watcher/promise-concurrency-limiter')
 
 class LibraryScanner {
   constructor() {
@@ -324,52 +325,52 @@ class LibraryScanner {
       return []
     }
 
-    const items = []
-    for (const libraryItemPath in libraryItemGrouping) {
-      let isFile = false // item is not in a folder
-      let libraryItemData = null
-      let fileObjs = []
-      if (libraryItemPath === libraryItemGrouping[libraryItemPath]) {
-        // Media file in root only get title
-        libraryItemData = {
-          mediaMetadata: {
-            title: Path.basename(libraryItemPath, Path.extname(libraryItemPath))
-          },
-          path: Path.posix.join(folderPath, libraryItemPath),
-          relPath: libraryItemPath
-        }
-        fileObjs = await scanUtils.buildLibraryFile(folderPath, [libraryItemPath])
-        isFile = true
-      } else {
-        libraryItemData = scanUtils.getDataFromMediaDir(library.mediaType, folderPath, libraryItemPath)
-        fileObjs = await scanUtils.buildLibraryFile(libraryItemData.path, libraryItemGrouping[libraryItemPath])
+    const limiter = new Limiter({ concurrency: 4 })
+    const items = await Promise.all(Object.keys(libraryItemGrouping).map((libraryItemPath) => limiter.add(() => this.buildLibraryItemScanData(library, folder, folderPath, libraryItemPath, libraryItemGrouping[libraryItemPath]))))
+    return items.filter(Boolean)
+  }
+
+  async buildLibraryItemScanData(library, folder, folderPath, libraryItemPath, libraryItemFiles) {
+    let isFile = false // item is not in a folder
+    let libraryItemData = null
+    let fileObjs = []
+    if (libraryItemPath === libraryItemFiles) {
+      // Media file in root only get title
+      libraryItemData = {
+        mediaMetadata: {
+          title: Path.basename(libraryItemPath, Path.extname(libraryItemPath))
+        },
+        path: Path.posix.join(folderPath, libraryItemPath),
+        relPath: libraryItemPath
       }
-
-      const libraryItemFolderStats = await fileUtils.getFileTimestampsWithIno(libraryItemData.path)
-
-      if (!libraryItemFolderStats.ino) {
-        Logger.warn(`[LibraryScanner] Library item folder "${libraryItemData.path}" has no inode value`)
-        continue
-      }
-
-      items.push(
-        new LibraryItemScanData({
-          libraryFolderId: folder.id,
-          libraryId: folder.libraryId,
-          mediaType: library.mediaType,
-          ino: libraryItemFolderStats.ino,
-          mtimeMs: libraryItemFolderStats.mtimeMs || 0,
-          ctimeMs: libraryItemFolderStats.ctimeMs || 0,
-          birthtimeMs: libraryItemFolderStats.birthtimeMs || 0,
-          path: libraryItemData.path,
-          relPath: libraryItemData.relPath,
-          isFile,
-          mediaMetadata: libraryItemData.mediaMetadata || null,
-          libraryFiles: fileObjs
-        })
-      )
+      fileObjs = await scanUtils.buildLibraryFile(folderPath, [libraryItemPath])
+      isFile = true
+    } else {
+      libraryItemData = scanUtils.getDataFromMediaDir(library.mediaType, folderPath, libraryItemPath)
+      fileObjs = await scanUtils.buildLibraryFile(libraryItemData.path, libraryItemFiles)
     }
-    return items
+
+    const libraryItemFolderStats = await fileUtils.getFileTimestampsWithIno(libraryItemData.path)
+
+    if (!libraryItemFolderStats.ino) {
+      Logger.warn(`[LibraryScanner] Library item folder "${libraryItemData.path}" has no inode value`)
+      return null
+    }
+
+    return new LibraryItemScanData({
+      libraryFolderId: folder.id,
+      libraryId: folder.libraryId,
+      mediaType: library.mediaType,
+      ino: libraryItemFolderStats.ino,
+      mtimeMs: libraryItemFolderStats.mtimeMs || 0,
+      ctimeMs: libraryItemFolderStats.ctimeMs || 0,
+      birthtimeMs: libraryItemFolderStats.birthtimeMs || 0,
+      path: libraryItemData.path,
+      relPath: libraryItemData.relPath,
+      isFile,
+      mediaMetadata: libraryItemData.mediaMetadata || null,
+      libraryFiles: fileObjs
+    })
   }
 
   /**
