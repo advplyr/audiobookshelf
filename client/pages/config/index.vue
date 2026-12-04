@@ -42,6 +42,19 @@
             </div>
           </div>
 
+          <div class="py-2">
+            <ui-dropdown
+              v-model="newServerSettings.listeningActivityVisibleTo"
+              :label="$strings.LabelSettingsListeningActivityVisibleTo"
+              :items="listeningActivityVisibilityOptions"
+              :disabled="updatingServerSettings"
+              small
+              class="max-w-72"
+              @input="(val) => updateSettingsKey('listeningActivityVisibleTo', val)"
+            />
+            <p class="text-xs ml-1 text-white/60 max-w-72">{{ $strings.LabelSettingsListeningActivityVisibleToHelp }}</p>
+          </div>
+
           <div class="pt-4">
             <h2 class="font-semibold">{{ $strings.HeaderSettingsScanner }}</h2>
           </div>
@@ -255,6 +268,18 @@ export default {
     },
     timeFormats() {
       return this.$store.state.globals.timeFormats
+    },
+    listeningActivityVisibilityOptions() {
+      return [
+        {
+          text: this.$strings.LabelSettingsListeningActivityAdminsOnly,
+          value: 'admins'
+        },
+        {
+          text: this.$strings.LabelSettingsListeningActivityAllUsers,
+          value: 'allUsers'
+        }
+      ]
     },
     dateExample() {
       const date = new Date(2014, 2, 25)

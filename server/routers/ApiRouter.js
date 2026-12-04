@@ -232,6 +232,7 @@ class ApiRouter {
     //
     // Playback Session Routes
     //
+    this.router.get('/sessions/count', SessionController.getCount.bind(this))
     this.router.get('/sessions', SessionController.getAllWithUserData.bind(this))
     this.router.delete('/sessions/:id', SessionController.middleware.bind(this), SessionController.delete.bind(this))
     this.router.get('/sessions/open', SessionController.getOpenSessions.bind(this))
