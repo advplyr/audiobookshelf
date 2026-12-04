@@ -799,14 +799,14 @@ class PodcastController {
         removedEpisodes.push(episode)
       }
 
-      if (hardDelete) {
-        await removeEpisodeAudioFiles(removedEpisodes)
-      }
-
       const removedEpisodeIds = removedEpisodes.map((ep) => ep.id)
       await Database.playlistModel.removeMediaItemsFromPlaylists(removedEpisodeIds)
       await deleteEpisodesInTransaction(removedEpisodeIds, matchedByLibraryItem)
       libraryItemsPodcastFilters.clearCountCache('podcastEpisode', 'afterDestroy')
+
+      if (hardDelete) {
+        await removeEpisodeAudioFiles(removedEpisodes)
+      }
 
       for (const [libraryItem, episodesToRemove] of matchedByLibraryItem) {
         Logger.info(`[PodcastController] Batch deleted ${episodesToRemove.length} episode(s) from podcast "${libraryItem.media.title}"`)
