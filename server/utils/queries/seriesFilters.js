@@ -139,6 +139,8 @@ module.exports = {
       } else {
         order.push([Sequelize.literal('`series`.`name` COLLATE NOCASE'), dir])
       }
+    } else if (sortBy === 'nameIgnorePrefix') {
+      order.push([Sequelize.literal('nameIgnorePrefix COLLATE NOCASE'), dir])
     } else if (sortBy === 'totalDuration') {
       seriesAttributes.include.push([Sequelize.literal('(SELECT SUM(b.duration) FROM books b, bookSeries bs WHERE bs.seriesId = series.id AND b.id = bs.bookId)'), 'totalDuration'])
       order.push(['totalDuration', dir])
