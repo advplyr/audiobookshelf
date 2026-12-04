@@ -812,7 +812,15 @@ class LibraryController {
 
   /**
    * GET: /api/libraries/:id/collections
-   * Get all collections for library
+   * Get collections for library
+   *
+   * Query params:
+   * - limit, page: pagination (limit 0 for all)
+   * - sort: name|addedAt|lastUpdate|numBooks|totalDuration (aliases createdAt, updatedAt). Default order is createdAt ASC
+   * - desc=1: reverse the order
+   * - books: expanded (default) or minified library item JSON for each book
+   * - bookLimit: max number of books per collection
+   * - include: rssfeed, libraryitemids
    *
    * @param {LibraryControllerRequest} req
    * @param {Response} res
@@ -823,29 +831,53 @@ class LibraryController {
       .map((v) => v.trim().toLowerCase())
       .filter((v) => !!v)
 
+    // limit and page are validated by LibraryController.middleware
+    const limit = Number(req.query.limit) || 0
+    const page = Number(req.query.page) || 0
+
+    const bookFormat = req.query.books === 'minified' ? 'minified' : 'expanded'
+
+    let bookLimit = null
+    if (req.query.bookLimit !== undefined) {
+      bookLimit = /^\d+$/.test(String(req.query.bookLimit)) ? Number(req.query.bookLimit) : NaN
+      if (!Number.isSafeInteger(bookLimit)) {
+        return res.status(400).send('Invalid request. bookLimit must be a non-negative integer')
+      }
+    }
+
+    const sortBy = Database.collectionModel.getCollectionListSortKey(req.query.sort)
+    const sortDesc = req.query.desc === '1'
+
     const payload = {
       results: [],
       total: 0,
-      limit: req.query.limit || 0,
-      page: req.query.page || 0,
-      sortBy: req.query.sort,
-      sortDesc: req.query.desc === '1',
+      limit,
+      page,
+      sortBy: sortBy || req.query.sort,
+      sortDesc,
       filterBy: req.query.filter,
+      // minified does not change the book shape on this endpoint (use books=minified).
+      // Existing clients send minified=1 and require expanded books (e.g. media.tracks)
       minified: req.query.minified === '1',
-      include: include.join(',')
+      include: include.join(','),
+      books: bookFormat,
+      bookLimit
     }
 
-    // TODO: Create paginated queries
-    let collections = await Database.collectionModel.getOldCollectionsJsonExpanded(req.user, req.library.id, include)
-
-    payload.total = collections.length
-
-    if (payload.limit) {
-      const startIndex = payload.page * payload.limit
-      collections = collections.slice(startIndex, startIndex + payload.limit)
-    }
+    const { collections, total } = await Database.collectionModel.getCollectionsListForUser(req.user, {
+      libraryId: req.library.id,
+      sortBy,
+      sortDesc,
+      sortingIgnorePrefix: !!Database.serverSettings?.sortingIgnorePrefix,
+      limit,
+      page,
+      bookFormat,
+      bookLimit,
+      include
+    })
 
     payload.results = collections
+    payload.total = total
     res.json(payload)
   }
 
@@ -862,8 +894,9 @@ class LibraryController {
     const payload = {
       results: [],
       total: playlistsForUser.length,
-      limit: req.query.limit || 0,
-      page: req.query.page || 0
+      // limit and page are validated by LibraryController.middleware
+      limit: Number(req.query.limit) || 0,
+      page: Number(req.query.page) || 0
     }
 
     if (payload.limit) {
