@@ -205,6 +205,7 @@ class PodcastManager {
     }
 
     const podcastEpisode = await Database.podcastEpisodeModel.createFromRssPodcastEpisode(this.currentDownload.rssPodcastEpisode, libraryItem.media.id, audioFile)
+    await this.linkPodcastFeedEpisode(libraryItem.media.id, this.currentDownload.rssPodcastEpisode, podcastEpisode.id)
 
     libraryItem.libraryFiles.push(libraryFile.toJSON())
     // Re-calculating library item size because this wasnt being updated properly for podcasts in v2.20.0 and below
@@ -234,6 +235,8 @@ class PodcastManager {
               mediaItemId: episodeToRemove.id
             }
           })
+          // Keep the cached feed history row but clear its link to the removed episode
+          await this.unlinkPodcastFeedEpisode(episodeToRemove.id)
           await episodeToRemove.destroy()
           libraryItem.media.podcastEpisodes = libraryItem.media.podcastEpisodes.filter((ep) => ep.id !== episodeToRemove.id)
 
@@ -371,6 +374,125 @@ class PodcastManager {
   }
 
   /**
+   * Upsert a snapshot of the podcast RSS feed item list.
+   *
+   * Rows are keyed on (podcastId, enclosureURL). Rows that have dropped out of the feed are
+   * intentionally left in place: feeds rotate old items out and the cached catalogue should
+   * survive that rotation. Failures are logged and swallowed so a cache problem can never
+   * break a feed poll.
+   *
+   * @param {import('../models/LibraryItem')} libraryItem
+   * @param {import('../utils/podcastUtils').RssPodcastEpisode[]} feedEpisodes
+   * @returns {Promise<void>}
+   */
+  async syncPodcastFeedEpisodes(libraryItem, feedEpisodes) {
+    try {
+      const podcastId = libraryItem.media.id
+      for (const feedEpisode of feedEpisodes) {
+        const enclosureURL = feedEpisode.enclosure?.url
+        if (!enclosureURL) continue
+
+        const feedEpisodeData = {
+          guid: feedEpisode.guid || null,
+          enclosureSize: feedEpisode.enclosure?.length || null,
+          enclosureType: feedEpisode.enclosure?.type || null,
+          title: feedEpisode.title || null,
+          subtitle: feedEpisode.subtitle || null,
+          description: feedEpisode.description || null,
+          publishedAt: feedEpisode.publishedAt ? new Date(feedEpisode.publishedAt) : null,
+          season: feedEpisode.season || null,
+          episode: feedEpisode.episode || null,
+          episodeType: feedEpisode.episodeType || null,
+          duration: feedEpisode.durationSeconds != null ? Math.round(feedEpisode.durationSeconds) : null
+        }
+
+        const podcastFeedEpisode = await Database.podcastFeedEpisodeModel.findOne({
+          where: {
+            podcastId,
+            enclosureURL
+          }
+        })
+        if (podcastFeedEpisode) {
+          podcastFeedEpisode.set(feedEpisodeData)
+          if (podcastFeedEpisode.changed()) {
+            await podcastFeedEpisode.save()
+          }
+        } else {
+          // Backfill the link when the episode was downloaded before this cache existed
+          const podcastEpisode = libraryItem.media?.podcastEpisodes?.find((episode) => episode.checkMatchesGuidOrEnclosureUrl(feedEpisode.guid, enclosureURL))
+          await Database.podcastFeedEpisodeModel.create({
+            ...feedEpisodeData,
+            podcastId,
+            enclosureURL,
+            podcastEpisodeId: podcastEpisode?.id || null
+          })
+        }
+      }
+    } catch (error) {
+      Logger.error(`[PodcastManager] Failed to sync podcast feed episodes for "${libraryItem.media?.title}"`, error)
+    }
+  }
+
+  /**
+   * Link a cached feed episode to the podcast episode created from its downloaded file.
+   * Matches on enclosure URL first, then guid.
+   *
+   * @param {string} podcastId
+   * @param {import('../utils/podcastUtils').RssPodcastEpisode} rssPodcastEpisode
+   * @param {string} podcastEpisodeId
+   * @returns {Promise<void>}
+   */
+  async linkPodcastFeedEpisode(podcastId, rssPodcastEpisode, podcastEpisodeId) {
+    try {
+      const enclosureURL = rssPodcastEpisode.enclosure?.url
+      let podcastFeedEpisode = null
+      if (enclosureURL) {
+        podcastFeedEpisode = await Database.podcastFeedEpisodeModel.findOne({
+          where: {
+            podcastId,
+            enclosureURL
+          }
+        })
+      }
+      if (!podcastFeedEpisode && rssPodcastEpisode.guid) {
+        podcastFeedEpisode = await Database.podcastFeedEpisodeModel.findOne({
+          where: {
+            podcastId,
+            guid: rssPodcastEpisode.guid
+          }
+        })
+      }
+      if (!podcastFeedEpisode) return
+
+      podcastFeedEpisode.podcastEpisodeId = podcastEpisodeId
+      await podcastFeedEpisode.save()
+    } catch (error) {
+      Logger.error(`[PodcastManager] Failed to link podcast feed episode to episode ${podcastEpisodeId}`, error)
+    }
+  }
+
+  /**
+   * Clear the download link on cached feed episode rows pointing at a removed podcast episode.
+   *
+   * @param {string} podcastEpisodeId
+   * @returns {Promise<void>}
+   */
+  async unlinkPodcastFeedEpisode(podcastEpisodeId) {
+    try {
+      await Database.podcastFeedEpisodeModel.update(
+        { podcastEpisodeId: null },
+        {
+          where: {
+            podcastEpisodeId
+          }
+        }
+      )
+    } catch (error) {
+      Logger.error(`[PodcastManager] Failed to unlink podcast feed episode from episode ${podcastEpisodeId}`, error)
+    }
+  }
+
+  /**
    *
    * @param {import('../models/LibraryItem')} podcastLibraryItem
    * @param {number} dateToCheckForEpisodesAfter - Unix timestamp
@@ -397,6 +519,9 @@ class PodcastManager {
       Logger.error(`[PodcastManager] checkPodcastForNewEpisodes invalid feed payload for ${podcastLibraryItem.media.title} (ID: ${podcastLibraryItem.id})`, feed)
       return null
     }
+
+    // Refresh the cached feed catalogue on every poll, before filtering new episodes
+    await this.syncPodcastFeedEpisodes(podcastLibraryItem, feed.episodes)
 
     // Filter new and not already has
     let newEpisodes = feed.episodes.filter((ep) => ep.publishedAt > dateToCheckForEpisodesAfter && !podcastLibraryItem.media.checkHasEpisodeByFeedEpisode(ep))
@@ -681,6 +806,9 @@ class PodcastManager {
       }
 
       newLibraryItem.media = await newLibraryItem.getMediaExpanded()
+
+      // Cache the feed episode list for the newly created podcast
+      await this.syncPodcastFeedEpisodes(newLibraryItem, feed.episodes)
 
       // Download and save cover image
       if (typeof feed.metadata.image === 'string' && feed.metadata.image.startsWith('http')) {
