@@ -132,7 +132,30 @@
 
           <tables-tracks-table v-if="tracks.length" :title="$strings.LabelStatsAudioTracks" :tracks="tracksWithAudioFile" :is-file="isFile" :library-item-id="libraryItemId" class="mt-6" />
 
-          <tables-podcast-lazy-episodes-table ref="episodesTable" v-if="isPodcast" :library-item="libraryItem" />
+          <template v-if="isPodcast">
+            <div role="tablist" class="flex items-center mt-6 -mb-2">
+              <button
+                role="tab"
+                class="px-4 py-2 rounded-md text-sm font-semibold mr-2 cursor-pointer"
+                :class="podcastEpisodesTab === 'downloaded' ? 'bg-primary text-white' : 'bg-primary/40 text-gray-300 hover:bg-primary/60'"
+                :aria-selected="podcastEpisodesTab === 'downloaded'"
+                @click="podcastEpisodesTab = 'downloaded'"
+              >
+                {{ $strings.HeaderEpisodes }}
+              </button>
+              <button
+                role="tab"
+                class="px-4 py-2 rounded-md text-sm font-semibold mr-2 cursor-pointer"
+                :class="podcastEpisodesTab === 'all' ? 'bg-primary text-white' : 'bg-primary/40 text-gray-300 hover:bg-primary/60'"
+                :aria-selected="podcastEpisodesTab === 'all'"
+                @click="podcastEpisodesTab = 'all'"
+              >
+                {{ $strings.HeaderAllEpisodes }}
+              </button>
+            </div>
+            <tables-podcast-lazy-episodes-table ref="episodesTable" v-show="podcastEpisodesTab === 'downloaded'" :library-item="libraryItem" />
+            <tables-podcast-lazy-feed-episodes-table v-if="podcastEpisodesTab === 'all'" :library-item="libraryItem" />
+          </template>
 
           <tables-ebook-files-table v-if="ebookFiles.length" :library-item="libraryItem" class="mt-6" />
 
@@ -178,6 +201,7 @@ export default {
       fetchingRSSFeed: false,
       showPodcastEpisodeFeed: false,
       podcastFeedEpisodes: [],
+      podcastEpisodesTab: 'downloaded',
       episodesDownloading: [],
       episodeDownloadsQueued: [],
       showBookmarksModal: false,
