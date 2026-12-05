@@ -593,6 +593,11 @@ class MeController {
    * @param {Response} res
    */
   async updateUserEReaderDevices(req, res) {
+    if (!req.user.permissions?.createEreader) {
+      Logger.warn(`[MeController] User "${req.user.username}" attempted to update e-reader devices without permission`)
+      return res.sendStatus(403)
+    }
+
     if (!req.body.ereaderDevices || !Array.isArray(req.body.ereaderDevices)) {
       return res.status(400).send('Invalid payload. ereaderDevices array required')
     }
