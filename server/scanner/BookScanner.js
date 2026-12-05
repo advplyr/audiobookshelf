@@ -134,7 +134,9 @@ class BookScanner {
         media.audioFiles.push(...scannedAudioFiles)
       }
 
-      media.audioFiles = AudioFileScanner.runSmartTrackOrder(existingLibraryItem.relPath, media.audioFiles)
+      media.audioFiles = AudioFileScanner.runSmartTrackOrder(existingLibraryItem.relPath, media.audioFiles, {
+        preferPartFolderDiscs: !!libraryItemData.mediaMetadata?.partFolderPatterns?.length
+      })
 
       media.duration = 0
       media.audioFiles.forEach((af) => {
@@ -480,7 +482,9 @@ class BookScanner {
   async scanNewBookLibraryItem(libraryItemData, librarySettings, libraryScan) {
     // Scan audio files found
     let scannedAudioFiles = await AudioFileScanner.executeMediaFileScans(libraryItemData.mediaType, libraryItemData, libraryItemData.audioLibraryFiles)
-    scannedAudioFiles = AudioFileScanner.runSmartTrackOrder(libraryItemData.relPath, scannedAudioFiles)
+    scannedAudioFiles = AudioFileScanner.runSmartTrackOrder(libraryItemData.relPath, scannedAudioFiles, {
+      preferPartFolderDiscs: !!libraryItemData.mediaMetadata?.partFolderPatterns?.length
+    })
 
     // Find ebook file (prefer epub)
     let ebookLibraryFile = librarySettings.audiobooksOnly ? null : libraryItemData.ebookLibraryFiles.find((lf) => lf.metadata.ext.slice(1).toLowerCase() === 'epub') || libraryItemData.ebookLibraryFiles[0]
