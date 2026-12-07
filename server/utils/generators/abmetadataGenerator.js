@@ -86,11 +86,9 @@ function parseJsonMetadataText(text, mediaType) {
     }
 
     if (mediaType === 'podcast' && 'episodes' in abmetadataData) {
-      if (abmetadataData.episodes === null) {
-        validated.episodes = []
-      } else if (Array.isArray(abmetadataData.episodes)) {
+      if (Array.isArray(abmetadataData.episodes)) {
         validated.episodes = cleanEpisodesArray(abmetadataData.episodes)
-      } else {
+      } else if (abmetadataData.episodes !== null) {
         Logger.warn(`[abmetadataGenerator] Invalid metadata key "episodes" expected array, got ${typeof abmetadataData.episodes}`)
       }
     }
@@ -158,25 +156,28 @@ function validateMetadataValue(key, value, expectedType) {
   return undefined
 }
 
+const episodeKeys = ['title', 'subtitle', 'description', 'season', 'episode', 'episodeType', 'pubDate', 'guid', 'enclosureURL']
+
 /**
+ * Episodes without a title are dropped since title is used for matching
+ *
  * @param {Object[]} episodesArray
  * @returns {Object[]}
  */
 function cleanEpisodesArray(episodesArray) {
   const episodes = []
   for (const ep of episodesArray) {
-    if (!ep.title || typeof ep.title !== 'string') continue
-    episodes.push({
-      title: ep.title,
-      description: typeof ep.description === 'string' ? ep.description : null,
-      season: typeof ep.season === 'string' ? ep.season : null,
-      episode: typeof ep.episode === 'string' ? ep.episode : null,
-      episodeType: typeof ep.episodeType === 'string' ? ep.episodeType : null,
-      pubDate: typeof ep.pubDate === 'string' ? ep.pubDate : null,
-      guid: typeof ep.guid === 'string' ? ep.guid : null,
-      subtitle: typeof ep.subtitle === 'string' ? ep.subtitle : null,
-      duration: typeof ep.duration === 'string' ? ep.duration : null
-    })
+    if (!ep?.title || typeof ep.title !== 'string') continue
+
+    const episode = {}
+    for (const key of episodeKeys) {
+      if (ep[key] === undefined) {
+        episode[key] = null
+        continue
+      }
+      episode[key] = validateMetadataValue(`episodes.${key}`, ep[key], 'string') ?? null
+    }
+    episodes.push(episode)
   }
   return episodes
 }

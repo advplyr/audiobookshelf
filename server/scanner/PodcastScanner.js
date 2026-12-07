@@ -12,71 +12,6 @@ const fsExtra = require('../libs/fsExtra')
 const PodcastEpisode = require('../models/PodcastEpisode')
 const AbsMetadataFileScanner = require('./AbsMetadataFileScanner')
 const htmlSanitizer = require('../utils/htmlSanitizer')
-const Logger = require('../Logger')
-
-/**
- * Match a podcast episode to an entry in the metadata episodes array
- * @param {Object} episode - PodcastEpisode model or plain object
- * @param {Object[]} metadataEpisodes - episodes array from metadata.json
- * @returns {Object|null}
- */
-function matchEpisodeMetadata(episode, metadataEpisodes) {
-  // Prefer GUID match
-  const guid = episode.extraData?.guid
-  if (guid) {
-    const match = metadataEpisodes.find((me) => me.guid === guid)
-    if (match) return match
-  }
-  // Fall back to title match (case-insensitive, trimmed)
-  const episodeTitle = (episode.title || '').trim().toLowerCase()
-  if (episodeTitle) {
-    const match = metadataEpisodes.find((me) => (me.title || '').trim().toLowerCase() === episodeTitle)
-    if (match) return match
-  }
-  return null
-}
-
-/**
- * Backfill null episode fields from matched metadata
- * @param {Object} episode - PodcastEpisode model or plain object
- * @param {Object} matched - matched metadata entry
- * @returns {boolean} whether any fields were updated
- */
-function applyEpisodeMetadata(episode, matched) {
-  let updated = false
-  if (!episode.description && matched.description) {
-    episode.description = matched.description
-    updated = true
-  }
-  if (!episode.season && matched.season) {
-    episode.season = matched.season
-    updated = true
-  }
-  if (!episode.episode && matched.episode) {
-    episode.episode = matched.episode
-    updated = true
-  }
-  if (!episode.episodeType && matched.episodeType) {
-    episode.episodeType = matched.episodeType
-    updated = true
-  }
-  if (!episode.pubDate && matched.pubDate) {
-    episode.pubDate = matched.pubDate
-    updated = true
-  }
-  if (!episode.subtitle && matched.subtitle) {
-    episode.subtitle = matched.subtitle
-    updated = true
-  }
-  if (matched.guid && !episode.extraData?.guid) {
-    episode.extraData = { ...(episode.extraData || {}), guid: matched.guid }
-    if (typeof episode.changed === 'function') {
-      episode.changed('extraData', true)
-    }
-    updated = true
-  }
-  return updated
-}
 
 /**
  * Metadata for podcasts pulled from files
@@ -95,6 +30,7 @@ function applyEpisodeMetadata(episode, matched) {
  * @property {string[]} genres
  * @property {string[]} tags
  * @property {boolean} explicit
+ * @property {Object[]} [episodes] from metadata.json, removed by setEpisodeMetadataFromMetadataFile
  */
 
 class PodcastScanner {
@@ -269,6 +205,12 @@ class PodcastScanner {
 
     const podcastMetadata = await this.getPodcastMetadataFromScanData(existingPodcastEpisodes, libraryItemData, libraryScan, existingLibraryItem.id)
 
+    const episodesUpdatedFromMetadataFile = this.setEpisodeMetadataFromMetadataFile(existingPodcastEpisodes, podcastMetadata, libraryScan)
+    for (const podcastEpisode of episodesUpdatedFromMetadataFile) {
+      await podcastEpisode.save()
+      hasEpisodeChanges = true
+    }
+
     for (const key in podcastMetadata) {
       // Ignore unset metadata and empty arrays
       if (podcastMetadata[key] === undefined || (Array.isArray(podcastMetadata[key]) && !podcastMetadata[key].length)) continue
@@ -304,17 +246,6 @@ class PodcastScanner {
         libraryScan.addLog(LogLevel.DEBUG, `Updating podcast "${podcastMetadata.title}" extracted embedded cover art from audio file to path "${extractedCoverPath}"`)
         media.coverPath = extractedCoverPath
         hasMediaChanges = true
-      }
-    }
-
-    // Backfill episode metadata from metadata.json if fetchEpisodeMetadata is enabled
-    if (media.fetchEpisodeMetadata && podcastMetadata.episodes?.length) {
-      for (const episode of existingPodcastEpisodes) {
-        const matched = matchEpisodeMetadata(episode, podcastMetadata.episodes)
-        if (matched && applyEpisodeMetadata(episode, matched)) {
-          libraryScan.addLog(LogLevel.INFO, `Backfilled metadata for episode "${episode.title}" from metadata.json`)
-          await episode.save()
-        }
       }
     }
 
@@ -386,6 +317,8 @@ class PodcastScanner {
     const podcastMetadata = await this.getPodcastMetadataFromScanData(newPodcastEpisodes, libraryItemData, libraryScan)
     podcastMetadata.explicit = !!podcastMetadata.explicit // Ensure boolean
 
+    this.setEpisodeMetadataFromMetadataFile(newPodcastEpisodes, podcastMetadata, libraryScan)
+
     // Set cover image from library file
     if (libraryItemData.imageLibraryFiles.length) {
       // Prefer using a cover image with the name "cover" otherwise use the first image
@@ -396,16 +329,6 @@ class PodcastScanner {
     // Set default podcastType to episodic
     if (!podcastMetadata.podcastType) {
       podcastMetadata.podcastType = 'episodic'
-    }
-
-    // Backfill episode metadata from metadata.json if episodes data exists
-    if (podcastMetadata.episodes?.length) {
-      for (const newEpisode of newPodcastEpisodes) {
-        const matched = matchEpisodeMetadata(newEpisode, podcastMetadata.episodes)
-        if (matched && applyEpisodeMetadata(newEpisode, matched)) {
-          libraryScan.addLog(LogLevel.INFO, `Backfilled metadata for episode "${newEpisode.title}" from metadata.json`)
-        }
-      }
     }
 
     const podcastObject = {
@@ -503,6 +426,55 @@ class PodcastScanner {
   }
 
   /**
+   * Fill in empty episode details from the episodes stored in metadata.json
+   * Removes episodes from podcastMetadata since they are not a podcast field
+   *
+   * @param {PodcastEpisode[]} podcastEpisodes Not the models for new podcasts
+   * @param {PodcastMetadataObject} podcastMetadata
+   * @param {import('./LibraryScan')} libraryScan
+   * @returns {PodcastEpisode[]} episodes that were updated
+   */
+  setEpisodeMetadataFromMetadataFile(podcastEpisodes, podcastMetadata, libraryScan) {
+    const metadataFileEpisodes = podcastMetadata.episodes || []
+    delete podcastMetadata.episodes
+    if (!metadataFileEpisodes.length) return []
+
+    const updatedEpisodes = []
+    for (const podcastEpisode of podcastEpisodes) {
+      const guid = podcastEpisode.extraData?.guid
+      const title = podcastEpisode.title?.trim().toLowerCase()
+      const match = (guid && metadataFileEpisodes.find((me) => me.guid === guid)) || (title && metadataFileEpisodes.find((me) => me.title.trim().toLowerCase() === title))
+      if (!match) continue
+
+      const updatedKeys = []
+      for (const key of ['subtitle', 'description', 'season', 'episode', 'episodeType', 'enclosureURL']) {
+        if (!podcastEpisode[key] && match[key]) {
+          podcastEpisode[key] = key === 'description' || key === 'subtitle' ? htmlSanitizer.sanitize(match[key]) : match[key]
+          updatedKeys.push(key)
+        }
+      }
+
+      const pubJsDate = match.pubDate ? new Date(match.pubDate) : null
+      if (!podcastEpisode.pubDate && pubJsDate && !isNaN(pubJsDate)) {
+        podcastEpisode.pubDate = match.pubDate
+        podcastEpisode.publishedAt = pubJsDate.valueOf()
+        updatedKeys.push('pubDate')
+      }
+
+      if (!guid && match.guid) {
+        podcastEpisode.extraData = { ...(podcastEpisode.extraData || {}), guid: match.guid }
+        updatedKeys.push('guid')
+      }
+
+      if (updatedKeys.length) {
+        libraryScan.addLog(LogLevel.DEBUG, `Podcast episode "${podcastEpisode.title}" set [${updatedKeys.join(', ')}] from metadata file`)
+        updatedEpisodes.push(podcastEpisode)
+      }
+    }
+    return updatedEpisodes
+  }
+
+  /**
    *
    * @param {import('../models/LibraryItem')} libraryItem
    * @param {import('./LibraryScan')} libraryScan
@@ -539,31 +511,9 @@ class PodcastScanner {
       asin: libraryItem.media.asin,
       language: libraryItem.media.language,
       explicit: !!libraryItem.media.explicit,
-      podcastType: libraryItem.media.podcastType
+      podcastType: libraryItem.media.podcastType,
+      episodes: PodcastEpisode.toMetadataFileEpisodes(libraryItem.media.podcastEpisodes || [])
     }
-
-    if (libraryItem.media.fetchEpisodeMetadata && libraryItem.media.podcastEpisodes?.length) {
-      jsonObject.episodes = [...libraryItem.media.podcastEpisodes].sort((a, b) => {
-        const seasonA = Number(a.season) || 0
-        const seasonB = Number(b.season) || 0
-        if (seasonA !== seasonB) return seasonA - seasonB
-        const epA = Number(a.episode) || 0
-        const epB = Number(b.episode) || 0
-        if (epA !== epB) return epA - epB
-        return new Date(a.pubDate || 0) - new Date(b.pubDate || 0)
-      }).map((ep) => ({
-        title: ep.title,
-        description: ep.description || null,
-        season: ep.season || null,
-        episode: ep.episode || null,
-        episodeType: ep.episodeType || null,
-        pubDate: ep.pubDate || null,
-        guid: ep.extraData?.guid || null,
-        subtitle: ep.subtitle || null,
-        duration: ep.audioFile?.duration ? String(Math.round(ep.audioFile.duration)) : null
-      }))
-    }
-
     return fsExtra
       .writeFile(metadataFilePath, JSON.stringify(jsonObject, null, 2))
       .then(async () => {
