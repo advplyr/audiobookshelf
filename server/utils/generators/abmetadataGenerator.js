@@ -85,6 +85,14 @@ function parseJsonMetadataText(text, mediaType) {
       validated.series = validated.series.map((series) => parseSeriesString.parse(series)).filter(Boolean)
     }
 
+    if (mediaType === 'podcast' && 'episodes' in abmetadataData) {
+      if (Array.isArray(abmetadataData.episodes)) {
+        validated.episodes = cleanEpisodesArray(abmetadataData.episodes)
+      } else if (abmetadataData.episodes !== null) {
+        Logger.warn(`[abmetadataGenerator] Invalid metadata key "episodes" expected array, got ${typeof abmetadataData.episodes}`)
+      }
+    }
+
     if (mediaType === 'book' && 'chapters' in abmetadataData) {
       if (abmetadataData.chapters === null) {
         validated.chapters = []
@@ -146,6 +154,32 @@ function validateMetadataValue(key, value, expectedType) {
 
   Logger.warn(`[abmetadataGenerator] Unknown expected type "${expectedType}" for key "${key}"`)
   return undefined
+}
+
+const episodeKeys = ['title', 'subtitle', 'description', 'season', 'episode', 'episodeType', 'pubDate', 'guid', 'enclosureURL']
+
+/**
+ * Episodes without a title are dropped since title is used for matching
+ *
+ * @param {Object[]} episodesArray
+ * @returns {Object[]}
+ */
+function cleanEpisodesArray(episodesArray) {
+  const episodes = []
+  for (const ep of episodesArray) {
+    if (!ep?.title || typeof ep.title !== 'string') continue
+
+    const episode = {}
+    for (const key of episodeKeys) {
+      if (ep[key] === undefined) {
+        episode[key] = null
+        continue
+      }
+      episode[key] = validateMetadataValue(`episodes.${key}`, ep[key], 'string') ?? null
+    }
+    episodes.push(episode)
+  }
+  return episodes
 }
 
 /**

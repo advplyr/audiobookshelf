@@ -250,6 +250,8 @@ class PodcastManager {
       await libraryItem.media.save()
     }
 
+    await libraryItem.saveMetadataFile()
+
     SocketAuthority.libraryItemEmitter('item_updated', libraryItem)
     const podcastEpisodeExpanded = podcastEpisode.toOldJSONExpanded(libraryItem.id)
     podcastEpisodeExpanded.libraryItem = libraryItem.toOldJSONExpanded()

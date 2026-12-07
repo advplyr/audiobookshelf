@@ -646,6 +646,7 @@ class PodcastController {
     const overrideDetails = req.query.override === '1'
     const episodesUpdated = await Scanner.quickMatchPodcastEpisodes(req.libraryItem, { overrideDetails })
     if (episodesUpdated) {
+      await req.libraryItem.saveMetadataFile()
       SocketAuthority.libraryItemEmitter('item_updated', req.libraryItem)
     }
 
@@ -893,6 +894,7 @@ class PodcastController {
       if (episode.changed()) {
         Logger.info(`[PodcastController] Updated episode "${episode.title}" keys`, episode.changed())
         await episode.save()
+        await req.libraryItem.saveMetadataFile()
 
         SocketAuthority.libraryItemEmitter('item_updated', req.libraryItem)
       } else {
@@ -979,6 +981,8 @@ class PodcastController {
     // update number of episodes
     req.libraryItem.media.numEpisodes = req.libraryItem.media.podcastEpisodes.length
     await req.libraryItem.media.save()
+
+    await req.libraryItem.saveMetadataFile()
 
     SocketAuthority.libraryItemEmitter('item_updated', req.libraryItem)
     res.json(req.libraryItem.toOldJSON())
