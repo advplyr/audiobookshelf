@@ -84,9 +84,7 @@ module.exports = {
     meta: {
       appleStatusBarStyle: 'black',
       name: 'Audiobookshelf',
-      theme_color: '#232323',
-      mobileAppIOS: true,
-      nativeUI: true
+      theme_color: '#232323'
     },
     manifest: {
       name: 'Audiobookshelf',
