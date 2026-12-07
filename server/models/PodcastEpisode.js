@@ -227,6 +227,29 @@ class PodcastEpisode extends Model {
     }
   }
 
+  /**
+   * Episode details stored in the podcast metadata.json, oldest episode first
+   * Keys must match abmetadataGenerator.js
+   *
+   * @param {PodcastEpisode[]} podcastEpisodes
+   * @returns {Object[]}
+   */
+  static toMetadataFileEpisodes(podcastEpisodes) {
+    return [...podcastEpisodes]
+      .sort((a, b) => (a.publishedAt?.valueOf() || 0) - (b.publishedAt?.valueOf() || 0))
+      .map((ep) => ({
+        title: ep.title,
+        subtitle: ep.subtitle,
+        description: ep.description,
+        season: ep.season,
+        episode: ep.episode,
+        episodeType: ep.episodeType,
+        pubDate: ep.pubDate,
+        guid: ep.extraData?.guid || null,
+        enclosureURL: ep.enclosureURL
+      }))
+  }
+
   toOldJSONExpanded(libraryItemId) {
     const json = this.toOldJSON(libraryItemId)
 

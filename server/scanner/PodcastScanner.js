@@ -30,6 +30,7 @@ const htmlSanitizer = require('../utils/htmlSanitizer')
  * @property {string[]} genres
  * @property {string[]} tags
  * @property {boolean} explicit
+ * @property {Object[]} [episodes] from metadata.json, removed by setEpisodeMetadataFromMetadataFile
  */
 
 class PodcastScanner {
@@ -204,6 +205,12 @@ class PodcastScanner {
 
     const podcastMetadata = await this.getPodcastMetadataFromScanData(existingPodcastEpisodes, libraryItemData, libraryScan, existingLibraryItem.id)
 
+    const episodesUpdatedFromMetadataFile = this.setEpisodeMetadataFromMetadataFile(existingPodcastEpisodes, podcastMetadata, libraryScan)
+    for (const podcastEpisode of episodesUpdatedFromMetadataFile) {
+      await podcastEpisode.save()
+      hasEpisodeChanges = true
+    }
+
     for (const key in podcastMetadata) {
       // Ignore unset metadata and empty arrays
       if (podcastMetadata[key] === undefined || (Array.isArray(podcastMetadata[key]) && !podcastMetadata[key].length)) continue
@@ -309,6 +316,8 @@ class PodcastScanner {
 
     const podcastMetadata = await this.getPodcastMetadataFromScanData(newPodcastEpisodes, libraryItemData, libraryScan)
     podcastMetadata.explicit = !!podcastMetadata.explicit // Ensure boolean
+
+    this.setEpisodeMetadataFromMetadataFile(newPodcastEpisodes, podcastMetadata, libraryScan)
 
     // Set cover image from library file
     if (libraryItemData.imageLibraryFiles.length) {
@@ -417,6 +426,55 @@ class PodcastScanner {
   }
 
   /**
+   * Fill in empty episode details from the episodes stored in metadata.json
+   * Removes episodes from podcastMetadata since they are not a podcast field
+   *
+   * @param {PodcastEpisode[]} podcastEpisodes Not the models for new podcasts
+   * @param {PodcastMetadataObject} podcastMetadata
+   * @param {import('./LibraryScan')} libraryScan
+   * @returns {PodcastEpisode[]} episodes that were updated
+   */
+  setEpisodeMetadataFromMetadataFile(podcastEpisodes, podcastMetadata, libraryScan) {
+    const metadataFileEpisodes = podcastMetadata.episodes || []
+    delete podcastMetadata.episodes
+    if (!metadataFileEpisodes.length) return []
+
+    const updatedEpisodes = []
+    for (const podcastEpisode of podcastEpisodes) {
+      const guid = podcastEpisode.extraData?.guid
+      const title = podcastEpisode.title?.trim().toLowerCase()
+      const match = (guid && metadataFileEpisodes.find((me) => me.guid === guid)) || (title && metadataFileEpisodes.find((me) => me.title.trim().toLowerCase() === title))
+      if (!match) continue
+
+      const updatedKeys = []
+      for (const key of ['subtitle', 'description', 'season', 'episode', 'episodeType', 'enclosureURL']) {
+        if (!podcastEpisode[key] && match[key]) {
+          podcastEpisode[key] = key === 'description' || key === 'subtitle' ? htmlSanitizer.sanitize(match[key]) : match[key]
+          updatedKeys.push(key)
+        }
+      }
+
+      const pubJsDate = match.pubDate ? new Date(match.pubDate) : null
+      if (!podcastEpisode.pubDate && pubJsDate && !isNaN(pubJsDate)) {
+        podcastEpisode.pubDate = match.pubDate
+        podcastEpisode.publishedAt = pubJsDate.valueOf()
+        updatedKeys.push('pubDate')
+      }
+
+      if (!guid && match.guid) {
+        podcastEpisode.extraData = { ...(podcastEpisode.extraData || {}), guid: match.guid }
+        updatedKeys.push('guid')
+      }
+
+      if (updatedKeys.length) {
+        libraryScan.addLog(LogLevel.DEBUG, `Podcast episode "${podcastEpisode.title}" set [${updatedKeys.join(', ')}] from metadata file`)
+        updatedEpisodes.push(podcastEpisode)
+      }
+    }
+    return updatedEpisodes
+  }
+
+  /**
    *
    * @param {import('../models/LibraryItem')} libraryItem
    * @param {import('./LibraryScan')} libraryScan
@@ -453,7 +511,8 @@ class PodcastScanner {
       asin: libraryItem.media.asin,
       language: libraryItem.media.language,
       explicit: !!libraryItem.media.explicit,
-      podcastType: libraryItem.media.podcastType
+      podcastType: libraryItem.media.podcastType,
+      episodes: PodcastEpisode.toMetadataFileEpisodes(libraryItem.media.podcastEpisodes || [])
     }
     return fsExtra
       .writeFile(metadataFilePath, JSON.stringify(jsonObject, null, 2))
