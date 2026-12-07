@@ -70,6 +70,41 @@ describe('TokenManager', () => {
 
       expect(done.calledWith(null, user)).to.be.true
     })
+
+    it('rejects socket tickets for API auth', async () => {
+      const userModel = { getUserByIdOrOldId: sinon.stub().resolves(user) }
+      sinon.stub(Database, 'userModel').get(() => userModel)
+      const decoded = jwt.verify(tokenManager.generateSocketTicket(user), secret)
+      const done = sinon.spy()
+
+      await tokenManager.jwtAuthCheck(decoded, done)
+
+      expect(done.calledWith(null, null)).to.be.true
+      expect(userModel.getUserByIdOrOldId.called).to.be.false
+    })
+  })
+
+  describe('generateSocketTicket', () => {
+    const user = { id: userId, username: 'testuser' }
+
+    it('signs a short-lived socket ticket', () => {
+      const decoded = jwt.verify(tokenManager.generateSocketTicket(user), secret)
+
+      expect(decoded.userId).to.equal(userId)
+      expect(decoded.type).to.equal('socket')
+      expect(decoded.jti).to.be.a('string')
+      expect(decoded.exp - decoded.iat).to.equal(TokenManager.SocketTicketExpiry)
+      expect(TokenManager.isSocketTicketPayload(decoded)).to.be.true
+      expect(TokenManager.isBearerAccessTokenPayload(decoded)).to.be.false
+    })
+
+    it('is not confused with access or refresh tokens', () => {
+      const access = jwt.verify(tokenManager.generateTempAccessToken(user), secret)
+      const refresh = jwt.verify(tokenManager.generateRefreshToken(user), secret)
+
+      expect(TokenManager.isSocketTicketPayload(access)).to.be.false
+      expect(TokenManager.isSocketTicketPayload(refresh)).to.be.false
+    })
   })
 
   describe('invalidateJwtSessionsForUser', () => {

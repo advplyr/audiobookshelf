@@ -12,6 +12,9 @@ class TokenManager {
   /** @type {string} JWT secret key */
   static TokenSecret = null
 
+  /** @type {number} Socket ticket expiry in seconds. Long enough to emit `auth` after fetching it, short enough to be useless if read by script. */
+  static SocketTicketExpiry = 60
+
   constructor() {
     /** @type {number} Refresh token expiry in seconds */
     this.RefreshTokenExpiry = parseInt(process.env.REFRESH_TOKEN_EXPIRY) || 30 * 24 * 60 * 60 // 30 days
@@ -87,6 +90,21 @@ class TokenManager {
   }
 
   /**
+   * Whether a decoded JWT payload is a socket ticket (see {@link TokenManager#generateSocketTicket}).
+   * Socket tickets authenticate only the socket `auth` event; {@link TokenManager.isBearerAccessTokenPayload}
+   * rejects them, so they cannot be used as API bearer tokens.
+   *
+   * @param {Object} decoded
+   * @returns {boolean}
+   */
+  static isSocketTicketPayload(decoded) {
+    if (!decoded?.userId) return false
+    if (decoded.type !== 'socket') return false
+    if (!decoded.exp) return false
+    return true
+  }
+
+  /**
    * Function to validate a jwt token for a given user
    * Used to authenticate socket connections
    *
@@ -122,6 +140,28 @@ class TokenManager {
       return jwt.sign(payload, TokenManager.TokenSecret, options)
     } catch (error) {
       Logger.error(`[TokenManager] Error generating access token for user ${user.id}: ${error}`)
+      return null
+    }
+  }
+
+  /**
+   * Generate a short-lived ticket that authenticates a socket connection for a given user.
+   * Web clients keep their access token in an httpOnly cookie; the ticket lets them authenticate
+   * the socket without exposing that token to page scripts.
+   *
+   * @param {{ id:string, username:string }} user
+   * @returns {string|null}
+   */
+  generateSocketTicket(user) {
+    const payload = {
+      userId: user.id,
+      jti: uuid.v4(),
+      type: 'socket'
+    }
+    try {
+      return jwt.sign(payload, TokenManager.TokenSecret, { expiresIn: TokenManager.SocketTicketExpiry })
+    } catch (error) {
+      Logger.error(`[TokenManager] Error generating socket ticket for user ${user.id}: ${error}`)
       return null
     }
   }
