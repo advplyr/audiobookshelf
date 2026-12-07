@@ -7,7 +7,7 @@
  * @property {MigrationContext} context - an object containing the migration context.
  */
 
-const migrationVersion = '2.36.0'
+const migrationVersion = '2.39.0'
 const migrationName = `${migrationVersion}-podcast-add-fetch-episode-metadata`
 const loggerPrefix = `[${migrationVersion} migration]`
 

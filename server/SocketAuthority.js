@@ -194,7 +194,11 @@ class SocketAuthority {
         })
 
         // Cover search streaming
-        socket.on('search_covers', (payload) => this.handleCoverSearch(socket, payload))
+        socket.on('search_covers', (payload) => {
+          this.handleCoverSearch(socket, payload).catch((error) => {
+            Logger.error('[SocketAuthority] search_covers failed', error)
+          })
+        })
         socket.on('cancel_cover_search', (requestId) => this.handleCancelCoverSearch(socket, requestId))
 
         // Logs
@@ -269,22 +273,58 @@ class SocketAuthority {
   async authenticateSocket(socket, token) {
     // we don't use passport to authenticate the jwt we get over the socket connection.
     // it's easier to directly verify/decode it.
-    // TODO: Support API keys for web socket connections
     const token_data = TokenManager.validateAccessToken(token)
 
-    if (!token_data?.userId) {
+    if (!token_data) {
       // Token invalid
       Logger.error('Cannot validate socket - invalid token')
       return socket.emit('auth_failed', { message: 'Invalid token' })
     }
 
-    // get the user via the id from the decoded jwt.
-    const user = await Database.userModel.getUserByIdOrOldId(token_data.userId)
-    if (!user) {
-      // user not found
-      Logger.error('Cannot validate socket - invalid token')
-      return socket.emit('auth_failed', { message: 'Invalid token' })
+    let user = null
+
+    if (token_data.type === 'api') {
+      // Api key based authentication
+      const apiKey = await Database.apiKeyModel.getById(token_data.keyId)
+
+      if (!apiKey?.isActive) {
+        Logger.error('Cannot validate socket - API key not found or inactive')
+        return socket.emit('auth_failed', { message: 'Invalid API key' })
+      }
+
+      if (token_data.exp && token_data.exp < Date.now() / 1000) {
+        apiKey.isActive = false
+        await apiKey.save()
+        Logger.info(`[SocketAuthority] API key ${apiKey.id} is expired - deactivated`)
+        return socket.emit('auth_failed', { message: 'API key expired' })
+      }
+
+      user = await Database.userModel.getUserById(apiKey.userId)
+      if (!user) {
+        Logger.error('Cannot validate socket - user not found for API key')
+        return socket.emit('auth_failed', { message: 'Invalid API key' })
+      }
+    } else {
+      // JWT based authentication
+      if (!TokenManager.isBearerAccessTokenPayload(token_data)) {
+        Logger.error('Cannot validate socket - invalid token')
+        return socket.emit('auth_failed', { message: 'Invalid token' })
+      }
+
+      if (token_data.exp && token_data.exp < Date.now() / 1000) {
+        Logger.error('Cannot validate socket - token expired')
+        return socket.emit('auth_failed', { message: 'Token expired' })
+      }
+
+      // get the user via the id from the decoded jwt.
+      user = await Database.userModel.getUserByIdOrOldId(token_data.userId)
+      if (!user) {
+        // user not found
+        Logger.error('Cannot validate socket - invalid token')
+        return socket.emit('auth_failed', { message: 'Invalid token' })
+      }
     }
+
     if (!user.isActive) {
       Logger.error('Cannot validate socket - user is not active')
       return socket.emit('auth_failed', { message: 'Invalid user' })
@@ -336,6 +376,10 @@ class SocketAuthority {
    * @param {Object} payload
    */
   async handleCoverSearch(socket, payload) {
+    if (!payload || typeof payload !== 'object') {
+      payload = {}
+    }
+
     const client = this.clients[socket.id]
     if (!client?.user) {
       Logger.error('[SocketAuthority] Unauthorized cover search request')
