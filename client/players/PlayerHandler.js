@@ -231,7 +231,7 @@ export default class PlayerHandler {
       this.isHlsTranscode = false
     }
 
-    this.player.set(this.libraryItem, audioTracks, this.isHlsTranscode, this.startTime, this.playWhenReady)
+    this.player.set(this.libraryItem, audioTracks, this.isHlsTranscode, this.startTime, this.playWhenReady, { title: this.displayTitle, author: this.displayAuthor, episode: this.episode })
 
     // browser media session api
     this.ctx.setMediaSession()

@@ -10,6 +10,7 @@ export default class CastPlayer extends EventEmitter {
     this.playerController = null
 
     this.libraryItem = null
+    this.display = null
     this.audioTracks = []
     this.currentTrackIndex = 0
     this.isHlsTranscode = null
@@ -70,8 +71,9 @@ export default class CastPlayer extends EventEmitter {
     }
   }
 
-  async set(libraryItem, tracks, isHlsTranscode, startTime, playWhenReady = false) {
+  async set(libraryItem, tracks, isHlsTranscode, startTime, playWhenReady = false, display) {
     this.libraryItem = libraryItem
+    this.display = display
     this.audioTracks = tracks
     this.isHlsTranscode = isHlsTranscode
     this.playWhenReady = playWhenReady
@@ -85,7 +87,7 @@ export default class CastPlayer extends EventEmitter {
       this.coverUrl = `${window.location.origin}${coverImg}`
     }
 
-    var request = buildCastLoadRequest(this.libraryItem, this.coverUrl, this.audioTracks, this.currentTime, playWhenReady, this.defaultPlaybackRate)
+    var request = buildCastLoadRequest(this.libraryItem, this.display, this.coverUrl, this.audioTracks, this.currentTime, playWhenReady, this.defaultPlaybackRate)
 
     var castSession = cast.framework.CastContext.getInstance().getCurrentSession()
     await castLoadMedia(castSession, request)
@@ -128,7 +130,7 @@ export default class CastPlayer extends EventEmitter {
     this.playWhenReady = playWhenReady
     if (time < this.currentTrack.startOffset || time > this.currentTrack.startOffset + this.currentTrack.duration) {
       // Change Track
-      var request = buildCastLoadRequest(this.libraryItem, this.coverUrl, this.audioTracks, time, playWhenReady, this.defaultPlaybackRate)
+      var request = buildCastLoadRequest(this.libraryItem, this.display, this.coverUrl, this.audioTracks, time, playWhenReady, this.defaultPlaybackRate)
       var castSession = cast.framework.CastContext.getInstance().getCurrentSession()
       await castLoadMedia(castSession, request)
     } else {
