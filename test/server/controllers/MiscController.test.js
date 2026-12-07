@@ -1259,3 +1259,41 @@ describe('upload path collisions', () => {
     expect(res.statusCode).to.equal(500)
   })
 })
+
+describe('MiscController.createSocketTicket', () => {
+  const user = { id: 'user-uuid-1', username: 'testuser' }
+
+  afterEach(() => {
+    sinon.restore()
+  })
+
+  function createRes() {
+    return {
+      set: sinon.stub().returnsThis(),
+      json: sinon.spy(),
+      sendStatus: sinon.spy()
+    }
+  }
+
+  it('returns a ticket for the current user and disables caching', () => {
+    const generateSocketTicket = sinon.stub().returns('ticket-jwt')
+    const apiRouter = { auth: { tokenManager: { generateSocketTicket } } }
+    const res = createRes()
+
+    MiscController.createSocketTicket.call(apiRouter, { user }, res)
+
+    expect(generateSocketTicket.calledOnceWith(user)).to.be.true
+    expect(res.set.calledWith('Cache-Control', 'no-store')).to.be.true
+    expect(res.json.calledOnceWith({ ticket: 'ticket-jwt' })).to.be.true
+  })
+
+  it('responds 500 when the ticket cannot be signed', () => {
+    const apiRouter = { auth: { tokenManager: { generateSocketTicket: sinon.stub().returns(null) } } }
+    const res = createRes()
+
+    MiscController.createSocketTicket.call(apiRouter, { user }, res)
+
+    expect(res.sendStatus.calledOnceWith(500)).to.be.true
+    expect(res.json.called).to.be.false
+  })
+})
