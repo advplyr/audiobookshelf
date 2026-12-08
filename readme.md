@@ -89,6 +89,14 @@ See [reverse proxy docs](https://audiobookshelf.org/docs/category/reverse-proxy)
 
 <br />
 
+# Managed hosting
+
+Don't want to run it yourself? [CoreHost](https://corehost.io/p/audiobookshelf?utm_source=github&utm_medium=readme) runs Audiobookshelf for you as a managed app, with automatic updates and nightly backups, in Australia, the US and Poland.
+
+<a href="https://corehost.io/p/audiobookshelf?utm_source=github&utm_medium=readme"><picture><source media="(prefers-color-scheme: dark)" srcset="https://api.corehost.io/public/v1/apps/audiobookshelf/badge/price?theme=dark"><img alt="Audiobookshelf on CoreHost: from US$2.30/mo" src="https://api.corehost.io/public/v1/apps/audiobookshelf/badge/price?theme=light"></picture></a>
+
+<br />
+
 # Contributing
 
 See [contributing docs](https://audiobookshelf.org/docs/contributing/general/)
