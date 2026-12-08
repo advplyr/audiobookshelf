@@ -49,4 +49,18 @@ describe('scanUtils', async () => {
       'Author/Series2/Book5/deeply/nested': ['cd 01/audiofile.mp3', 'cd 02/audiofile.mp3']
     })
   })
+
+  it('requires an ebook to group items in an ebooks-only library', () => {
+    const fileItems = ['Standalone.epub', 'Standalone.mp3', 'Audio only/Track.mp3', 'Mixed/Track.mp3', 'Mixed/Book.epub', 'Mixed/cover.jpg'].map((filePath) => ({
+      name: Path.posix.basename(filePath),
+      reldirpath: Path.posix.dirname(filePath) === '.' ? '' : Path.posix.dirname(filePath),
+      extension: Path.posix.extname(filePath),
+      deep: filePath.split('/').length - 1
+    }))
+
+    const groups = scanUtils.groupFileItemsIntoLibraryItemDirs('book', fileItems, false, false, true)
+
+    expect(Object.keys(groups)).to.have.members(['Standalone.epub', 'Mixed'])
+    expect(groups.Mixed).to.have.members(['Book.epub', 'Track.mp3', 'cover.jpg'])
+  })
 })

@@ -120,6 +120,10 @@ class LibraryController {
       }
     }
 
+    if (newLibraryPayload.settings.audiobooksOnly && newLibraryPayload.settings.ebooksOnly) {
+      return res.status(400).send('Invalid request. Audiobooks only and Ebooks only cannot both be enabled')
+    }
+
     // Validate that the custom provider exists if given any
     if (newLibraryPayload.provider.startsWith('custom-')) {
       if (!(await Database.customMetadataProviderModel.checkExistsBySlug(newLibraryPayload.provider))) {
@@ -367,6 +371,9 @@ class LibraryController {
             Logger.debug(`[LibraryController] Library "${req.library.name}" updating setting "${key}" to "${updatedSettings[key]}"`)
           }
         }
+      }
+      if (updatedSettings.audiobooksOnly && updatedSettings.ebooksOnly) {
+        return res.status(400).send('Invalid request. Audiobooks only and Ebooks only cannot both be enabled')
       }
       if (hasUpdates) {
         updatePayload.settings = updatedSettings

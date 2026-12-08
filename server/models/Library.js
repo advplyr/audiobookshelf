@@ -9,6 +9,7 @@ const Logger = require('../Logger')
  * @property {boolean} skipMatchingMediaWithIsbn
  * @property {string} autoScanCronExpression
  * @property {boolean} audiobooksOnly
+ * @property {boolean} ebooksOnly
  * @property {boolean} hideSingleBookSeries Do not show series that only have 1 book
  * @property {boolean} onlyShowLaterBooksInContinueSeries Skip showing books that are earlier than the max sequence read
  * @property {string[]} metadataPrecedence
@@ -71,6 +72,7 @@ class Library extends Model {
         skipMatchingMediaWithAsin: false,
         skipMatchingMediaWithIsbn: false,
         audiobooksOnly: false,
+        ebooksOnly: false,
         epubsAllowScriptedContent: false,
         hideSingleBookSeries: false,
         onlyShowLaterBooksInContinueSeries: false,

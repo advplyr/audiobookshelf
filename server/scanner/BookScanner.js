@@ -82,8 +82,12 @@ class BookScanner {
       ]
     })
 
-    let hasMediaChanges = libraryItemData.hasAudioFileChanges || libraryItemData.audioLibraryFiles.length !== media.audioFiles.length
-    if (hasMediaChanges) {
+    let hasMediaChanges = false
+    if (
+      !librarySettings.ebooksOnly && (
+        libraryItemData.hasAudioFileChanges || libraryItemData.audioLibraryFiles.length !== media.audioFiles.length
+      )) {
+      hasMediaChanges = true
       // Filter out audio files that were removed
       media.audioFiles = media.audioFiles.filter((af) => !libraryItemData.checkAudioFileRemoved(af))
 
@@ -144,6 +148,11 @@ class BookScanner {
       })
 
       media.changed('audioFiles', true)
+    } else if (librarySettings.ebooksOnly && media.audioFiles.length) {
+      media.audioFiles = []
+      media.duration = 0
+      media.changed('audioFiles', true)
+      hasMediaChanges = true
     }
 
     // Check if cover was removed
@@ -421,6 +430,14 @@ class BookScanner {
           libraryFile.isSupplementary = true
           libraryItemUpdated = true
         }
+      } else if (globals.SupportedAudioTypes.includes(libraryFile.metadata.ext.slice(1).toLowerCase())) {
+        if (librarySettings.ebooksOnly && libraryFile.isSupplementary !== true) {
+          libraryFile.isSupplementary = true
+          libraryItemUpdated = true
+        } else if (!librarySettings.ebooksOnly && libraryFile.isSupplementary === true) {
+          libraryFile.isSupplementary = null
+          libraryItemUpdated = true
+        }
       }
     }
     if (libraryItemUpdated) {
@@ -446,8 +463,11 @@ class BookScanner {
    */
   async scanNewBookLibraryItem(libraryItemData, librarySettings, libraryScan) {
     // Scan audio files found
-    let scannedAudioFiles = await AudioFileScanner.executeMediaFileScans(libraryItemData.mediaType, libraryItemData, libraryItemData.audioLibraryFiles)
-    scannedAudioFiles = AudioFileScanner.runSmartTrackOrder(libraryItemData.relPath, scannedAudioFiles)
+    let scannedAudioFiles = []
+    if (!librarySettings.ebooksOnly) {
+      scannedAudioFiles = await AudioFileScanner.executeMediaFileScans(libraryItemData.mediaType, libraryItemData, libraryItemData.audioLibraryFiles)
+      scannedAudioFiles = AudioFileScanner.runSmartTrackOrder(libraryItemData.relPath, scannedAudioFiles)
+    }
 
     // Find ebook file (prefer epub)
     let ebookLibraryFile = librarySettings.audiobooksOnly ? null : libraryItemData.ebookLibraryFiles.find((lf) => lf.metadata.ext.slice(1).toLowerCase() === 'epub') || libraryItemData.ebookLibraryFiles[0]
@@ -538,10 +558,13 @@ class BookScanner {
     libraryItemObj.authorNamesFirstLast = bookMetadata.authors.join(', ')
     libraryItemObj.authorNamesLastFirst = bookMetadata.authors.map((author) => Database.authorModel.getLastFirst(author)).join(', ')
 
-    // Set isSupplementary flag on ebook library files
+    // Set isSupplementary on files outside the primary media
     for (const libraryFile of libraryItemObj.libraryFiles) {
-      if (globals.SupportedEbookTypes.includes(libraryFile.metadata.ext.slice(1).toLowerCase())) {
+      const extension = libraryFile.metadata.ext.slice(1).toLowerCase()
+      if (globals.SupportedEbookTypes.includes(extension)) {
         libraryFile.isSupplementary = libraryFile.ino !== ebookLibraryFile?.ino
+      } else if (librarySettings.ebooksOnly && globals.SupportedAudioTypes.includes(extension)) {
+        libraryFile.isSupplementary = true
       }
     }
 
