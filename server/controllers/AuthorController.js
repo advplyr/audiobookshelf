@@ -10,7 +10,7 @@ const CacheManager = require('../managers/CacheManager')
 const CoverManager = require('../managers/CoverManager')
 const AuthorFinder = require('../finders/AuthorFinder')
 
-const { reqSupportsWebp, isValidASIN, clampPositiveInt } = require('../utils/index')
+const { reqSupportsWebp, isValidASIN, clampPositiveInt, isUUID } = require('../utils/index')
 const htmlSanitizer = require('../utils/htmlSanitizer')
 
 const naturalSort = createNewSortInstance({
@@ -414,6 +414,9 @@ class AuthorController {
     } = req
 
     const authorId = req.params.id
+    if (!isUUID(authorId)) {
+      return res.sendStatus(400)
+    }
 
     if (raw) {
       const author = await Database.authorModel.findByPk(authorId)
