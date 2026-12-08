@@ -209,7 +209,12 @@ class MediaProgress extends Model {
       this.changed('extraData', true)
     }
 
-    this.set(progressPayload)
+    const progressFields = ['duration', 'currentTime', 'isFinished', 'hideFromContinueListening', 'ebookLocation', 'ebookProgress', 'finishedAt']
+    const progressUpdate = {}
+    for (const field of progressFields) {
+      if (progressPayload[field] !== undefined) progressUpdate[field] = progressPayload[field]
+    }
+    this.set(progressUpdate)
 
     // Reset hideFromContinueListening if the progress has changed
     if (this.changed('currentTime') && !progressPayload.hideFromContinueListening) {
@@ -254,10 +259,15 @@ class MediaProgress extends Model {
       if (isNaN(new Date(progressPayload.lastUpdate))) {
         Logger.warn(`[MediaProgress] Invalid date provided for lastUpdate: ${progressPayload.lastUpdate} (media item ${this.mediaItemId})`)
       } else {
-        const escapedDate = this.sequelize.escape(new Date(progressPayload.lastUpdate))
-        Logger.info(`[MediaProgress] Manually setting updatedAt to ${escapedDate} (media item ${this.mediaItemId})`)
+        const updatedAt = new Date(progressPayload.lastUpdate)
+        Logger.info(`[MediaProgress] Manually setting updatedAt to ${updatedAt.toISOString()} (media item ${this.mediaItemId})`)
 
-        await this.sequelize.query(`UPDATE "mediaProgresses" SET "updatedAt" = ${escapedDate} WHERE "id" = '${this.id}'`)
+        await this.sequelize.query('UPDATE "mediaProgresses" SET "updatedAt" = :updatedAt WHERE "id" = :id', {
+          replacements: {
+            updatedAt,
+            id: this.id
+          }
+        })
 
         await this.reload()
       }
