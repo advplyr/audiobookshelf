@@ -24,8 +24,13 @@ class LibraryScan {
 
     /** @type {string[]} */
     this.authorsRemovedFromBooks = []
+    /** @type {Set<string>} */
+    this.authorsNumBooksChangedIds = new Set()
     /** @type {string[]} */
     this.seriesRemovedFromBooks = []
+
+    /** @type {string} item label while a library item is being scanned, so a thrown error can name it */
+    this.failureItem = null
 
     this.logs = []
   }

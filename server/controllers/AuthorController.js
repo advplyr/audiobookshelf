@@ -10,11 +10,24 @@ const CacheManager = require('../managers/CacheManager')
 const CoverManager = require('../managers/CoverManager')
 const AuthorFinder = require('../finders/AuthorFinder')
 
-const { reqSupportsWebp, isValidASIN } = require('../utils/index')
+const { reqSupportsWebp, isValidASIN, clampPositiveInt, isUUID } = require('../utils/index')
+const htmlSanitizer = require('../utils/htmlSanitizer')
 
 const naturalSort = createNewSortInstance({
   comparer: new Intl.Collator(undefined, { numeric: true, sensitivity: 'base' }).compare
 })
+
+/**
+ * @param {string} description
+ * @returns {string|null}
+ */
+function sanitizeAuthorDescription(description) {
+  const sanitizedDescription = htmlSanitizer.sanitize(description)
+  if (sanitizedDescription !== description) {
+    Logger.debug(`[AuthorController] Sanitized description from "${description}" to "${sanitizedDescription}"`)
+  }
+  return sanitizedDescription || null
+}
 
 /**
  * @typedef RequestUserObject
@@ -101,6 +114,10 @@ class AuthorController {
         payload[key] = req.body[key]
       }
     }
+    if (payload.description) {
+      payload.description = sanitizeAuthorDescription(payload.description)
+    }
+
     if (!Object.keys(payload).length) {
       Logger.error(`[AuthorController] Invalid request payload. No valid keys found`, req.body)
       return res.status(400).send('Invalid request payload. No valid keys found')
@@ -113,7 +130,7 @@ class AuthorController {
       payload.lastFirst = Database.authorModel.getLastFirst(payload.name)
     }
 
-    // Check if author name matches another author and merge the authors
+    // Check if author name matches another author in the same library and merge the authors
     let existingAuthor = null
     if (authorNameUpdate) {
       existingAuthor = await Database.authorModel.findOne({
@@ -121,7 +138,8 @@ class AuthorController {
           id: {
             [sequelize.Op.not]: req.author.id
           },
-          name: payload.name
+          name: payload.name,
+          libraryId: req.author.libraryId
         }
       })
     }
@@ -148,7 +166,7 @@ class AuthorController {
       })
       if (libraryItems.length) {
         await Database.bookAuthorModel.removeByIds(req.author.id) // Remove all old BookAuthor
-        await Database.bookAuthorModel.bulkCreate(bookAuthorsToCreate) // Create all new BookAuthor
+        await Database.bookAuthorModel.bulkCreate(bookAuthorsToCreate, { ignoreDuplicates: true }) // Create all new unique BookAuthor
         for (const libraryItem of libraryItems) {
           await libraryItem.saveMetadataFile()
         }
@@ -363,9 +381,12 @@ class AuthorController {
       }
     }
 
-    if (authorData.description && req.author.description !== authorData.description) {
-      req.author.description = authorData.description
-      hasUpdates = true
+    if (authorData.description) {
+      const description = sanitizeAuthorDescription(authorData.description)
+      if (req.author.description !== description) {
+        req.author.description = description
+        hasUpdates = true
+      }
     }
 
     if (hasUpdates) {
@@ -393,6 +414,9 @@ class AuthorController {
     } = req
 
     const authorId = req.params.id
+    if (!isUUID(authorId)) {
+      return res.sendStatus(400)
+    }
 
     if (raw) {
       const author = await Database.authorModel.findByPk(authorId)
@@ -411,8 +435,8 @@ class AuthorController {
 
     const options = {
       format: format || (reqSupportsWebp(req) ? 'webp' : 'jpeg'),
-      height: height ? parseInt(height) : null,
-      width: width ? parseInt(width) : null
+      height: clampPositiveInt(height ? parseInt(height) : null, 4096),
+      width: clampPositiveInt(width ? parseInt(width) : null, 4096)
     }
     return CacheManager.handleAuthorCache(res, authorId, options)
   }
@@ -426,6 +450,7 @@ class AuthorController {
   async middleware(req, res, next) {
     const author = await Database.authorModel.findByPk(req.params.id)
     if (!author) return res.sendStatus(404)
+    if (!req.user.checkCanAccessLibrary(author.libraryId)) return res.sendStatus(404)
 
     if (req.method == 'DELETE' && !req.user.canDelete) {
       Logger.warn(`[AuthorController] User "${req.user.username}" attempted to delete without permission`)

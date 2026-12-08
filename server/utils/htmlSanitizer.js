@@ -5,11 +5,10 @@ const { entities } = require('./htmlEntities')
  *
  * @param {string} html
  * @returns {string}
- * @throws {Error} if input is not a string
  */
 function sanitize(html) {
   if (typeof html !== 'string') {
-    throw new Error('sanitizeHtml: input must be a string')
+    return ''
   }
 
   const sanitizerOptions = {
@@ -27,13 +26,32 @@ function sanitize(html) {
 module.exports.sanitize = sanitize
 
 function stripAllTags(html, shouldDecodeEntities = true) {
+  if (typeof html !== 'string') return ''
+
   const sanitizerOptions = {
     allowedTags: [],
     disallowedTagsMode: 'discard'
   }
 
-  let sanitized = sanitizeHtml(html, sanitizerOptions)
-  return shouldDecodeEntities ? decodeHTMLEntities(sanitized) : sanitized
+  let text = sanitizeHtml(html, sanitizerOptions)
+  if (!shouldDecodeEntities) return text
+
+  // Decoding can reveal a tag that was only encoded. Strip those, and keep
+  // decoding plain text such as "&amp;" once no tag remains.
+  for (let pass = 0; pass < 5; pass++) {
+    const decoded = decodeHTMLEntities(text)
+    if (decoded === text) return text
+    if (!decoded.includes('<')) {
+      text = decoded
+      continue
+    }
+
+    const stripped = sanitizeHtml(decoded, sanitizerOptions)
+    if (stripped === text) return decoded
+    text = stripped
+  }
+
+  return text
 }
 module.exports.stripAllTags = stripAllTags
 

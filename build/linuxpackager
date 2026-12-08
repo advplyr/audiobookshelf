@@ -39,11 +39,11 @@ fi
 # Map ARCH to pkg target + npm arch
 case "$ARCH" in
   amd64)
-    PKG_TARGET="node20-linux-x64"
+    PKG_TARGET="node24-linux-x64"
     NPM_ARCH="x64"
     ;;
   arm64)
-    PKG_TARGET="node20-linux-arm64"
+    PKG_TARGET="node24-linux-arm64"
     NPM_ARCH="arm64"
     ;;
   *)
@@ -90,7 +90,7 @@ echo "--------------------"
 
 cd client
 rm -rf node_modules
-npm ci --unsafe-perm=true --allow-root --arch=${NPM_ARCH}
+npm ci --arch=${NPM_ARCH}
 npm run generate
 cd ..
 
@@ -98,7 +98,8 @@ echo ">>> Building Server"
 echo "--------------------"
 
 rm -rf node_modules
-npm ci --unsafe-perm=true --allow-root --arch=${NPM_ARCH}
+npm ci --arch=${NPM_ARCH}
+npm run build:server
 
 echo ">>> Packaging"
 echo "--------------------"
@@ -108,7 +109,7 @@ mkdir -p dist
 # Package only binary if requested
 if [ "$BINARY_ONLY" = true ]; then
   echo "Building binary only for architecture: $ARCH"
-  npx @yao-pkg/pkg ${PKG_NO_BYTECODE} -t ${PKG_TARGET} -o dist/audiobookshelf_${VERSION}_${ARCH} .
+  npx @yao-pkg/pkg --config package.json ${PKG_NO_BYTECODE} -t ${PKG_TARGET} -o dist/audiobookshelf_${VERSION}_${ARCH} dist-server/index.js
   echo "Finished! Binary: dist/audiobookshelf_${VERSION}_${ARCH}"
   exit 0
 fi
@@ -123,7 +124,7 @@ if [ "$BUILD_ARCH_LINUX" = true ]; then
     
     
     # Build the binary with yao-pkg and place it in the specified directory
-    npx @yao-pkg/pkg ${PKG_NO_BYTECODE} -t ${PKG_TARGET} -o dist/arch/audiobookshelf_${VERSION} .
+    npx @yao-pkg/pkg --config package.json ${PKG_NO_BYTECODE} -t ${PKG_TARGET} -o dist/arch/audiobookshelf_${VERSION} dist-server/index.js
     
     # Update the PKGBUILD file with the new version
     sed -i "s/pkgver=.*/pkgver=${VERSION}/" dist/arch/PKGBUILD
@@ -200,16 +201,20 @@ Architecture: ${ARCH}
 Depends:
 Maintainer: advplyr
 Description: $DESCRIPTION"
-    
-    echo "$controlfile" > dist/debian/DEBIAN/control;
-    
-    # Package debian
-    mkdir -p dist/debian/usr/share/audiobookshelf
-    npx @yao-pkg/pkg ${PKG_NO_BYTECODE} -t ${PKG_TARGET} -o dist/debian/usr/share/audiobookshelf/audiobookshelf .
-    
-    fakeroot dpkg-deb -Zxz --build dist/debian
-    
-    mv dist/debian.deb "dist/$OUTPUT_FILE"
-    
-    echo "Finished! Filename: dist/${OUTPUT_FILE}.deb"
+echo "$controlfile" > dist/debian/DEBIAN/control;
+
+# Package contents: directories 0755, files 0644 (including the systemd unit).
+# Maintainer scripts must stay executable so dpkg can run them.
+find dist/debian -type d -exec chmod 755 {} +
+find dist/debian -type f -exec chmod 644 {} +
+chmod 755 dist/debian/DEBIAN/preinst dist/debian/DEBIAN/postinst dist/debian/DEBIAN/prerm
+
+# Package debian
+npx @yao-pkg/pkg --config package.json ${PKG_NO_BYTECODE} -t ${PKG_TARGET} -o dist/debian/usr/share/audiobookshelf/audiobookshelf dist-server/index.js
+
+fakeroot dpkg-deb -Zxz --build dist/debian
+
+mv dist/debian.deb "dist/$OUTPUT_FILE"
+
+echo "Finished! Filename: dist/$OUTPUT_FILE"
 fi
