@@ -102,11 +102,9 @@ class SocketAuthority {
    * @param {import('./models/LibraryItem')} libraryItem
    */
   libraryItemEmitter(evt, libraryItem) {
-    for (const socketId in this.clients) {
-      if (this.clients[socketId].user?.checkCanAccessLibraryItem(libraryItem)) {
-        this.clients[socketId].socket.emit(evt, libraryItem.toOldJSONExpanded())
-      }
-    }
+    // Serialize once for all clients
+    const libraryItemJson = libraryItem.toOldJSONExpanded()
+    this.emitter(evt, libraryItemJson, (user) => user.checkCanAccessLibraryItem(libraryItem))
   }
 
   /**
@@ -117,15 +115,17 @@ class SocketAuthority {
    * @param {import('./models/LibraryItem')[]} libraryItems
    */
   libraryItemsEmitter(evt, libraryItems) {
+    // Serialize each item once for all clients
+    const libraryItemsJson = libraryItems.map((li) => li.toOldJSONExpanded())
+
     for (const socketId in this.clients) {
-      if (this.clients[socketId].user) {
-        const libraryItemsAccessibleToUser = libraryItems.filter((li) => this.clients[socketId].user.checkCanAccessLibraryItem(li))
-        if (libraryItemsAccessibleToUser.length) {
-          this.clients[socketId].socket.emit(
-            evt,
-            libraryItemsAccessibleToUser.map((li) => li.toOldJSONExpanded())
-          )
-        }
+      const user = this.clients[socketId].user
+      if (!user) continue
+
+      // Each client gets only the items it can access, so the payload is per client
+      const libraryItemsJsonAccessibleToUser = libraryItemsJson.filter((_, i) => user.checkCanAccessLibraryItem(libraryItems[i]))
+      if (libraryItemsJsonAccessibleToUser.length) {
+        this.clients[socketId].socket.emit(evt, libraryItemsJsonAccessibleToUser)
       }
     }
   }
