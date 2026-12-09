@@ -70,7 +70,8 @@ class SocketAuthority {
    * (legacy /socket.io or v3 /v3/socket.io). Build each payload once and pass it here.
    *
    * @param {string} evt
-   * @param {Object<number, any>} dataByApiVersion payload keyed by ApiVersion, e.g. { [ApiVersion.Legacy]: legacyData, [ApiVersion.V3]: v3Data }
+   * @param {Object<number, any>} dataByApiVersion payload keyed by ApiVersion, e.g. { [ApiVersion.Legacy]: legacyData, [ApiVersion.V3]: v3Data }.
+   *   A `null` payload means the event is not sent to clients of that version (e.g. a v3-only event).
    * @param {Function} [filter] optional filter function to only send event to specific users
    */
   versionedEmitter(evt, dataByApiVersion, filter = null) {
@@ -83,7 +84,9 @@ class SocketAuthority {
         Logger.error(`[SocketAuthority] versionedEmitter: no "${evt}" payload for api version ${client.apiVersion}`)
         continue
       }
-      client.socket.emit(evt, dataByApiVersion[client.apiVersion])
+      const data = dataByApiVersion[client.apiVersion]
+      if (data === null) continue
+      client.socket.emit(evt, data)
     }
   }
 
@@ -123,13 +126,11 @@ class SocketAuthority {
    *
    * @param {string} evt
    * @param {import('./models/LibraryItem')} libraryItem
-   * @returns {object} the emitted toOldJSONExpanded() payload, so callers can reuse it
    */
   libraryItemEmitter(evt, libraryItem) {
     // Serialize once for all clients
     const libraryItemJson = libraryItem.toOldJSONExpanded()
     this.emitter(evt, libraryItemJson, (user) => user.checkCanAccessLibraryItem(libraryItem))
-    return libraryItemJson
   }
 
   /**

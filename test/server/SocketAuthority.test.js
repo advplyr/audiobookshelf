@@ -54,16 +54,6 @@ describe('SocketAuthority', function () {
       }
     })
 
-    it('returns the emitted JSON so callers can reuse it', function () {
-      const libraryItem = makeLibraryItem('li1')
-      const c1 = addClient('s1')
-
-      const returned = SocketAuthority.libraryItemEmitter('item_updated', libraryItem)
-
-      expect(returned).to.equal(c1.socket.emit.firstCall.args[1])
-      expect(libraryItem.toOldJSONExpanded.callCount).to.equal(1)
-    })
-
     it('keeps the per-client access check', function () {
       const libraryItem = makeLibraryItem('li1')
       const allowed = addClient('s1', () => true)
@@ -104,6 +94,19 @@ describe('SocketAuthority', function () {
       expect(allowed.socket.emit.calledOnce).to.be.true
       expect(denied.socket.emit.called).to.be.false
       expect(unauthenticated.socket.emit.called).to.be.false
+    })
+
+    it('does not send to clients whose api version payload is null', function () {
+      const loggerErrorStub = sinon.stub(Logger, 'error')
+      const legacy = addClient('s1', undefined, ApiVersion.Legacy)
+      const v3 = addClient('s2', undefined, ApiVersion.V3)
+      const v3Data = { shape: 'v3' }
+
+      SocketAuthority.versionedEmitter('evt', { [ApiVersion.Legacy]: null, [ApiVersion.V3]: v3Data })
+
+      expect(legacy.socket.emit.called).to.be.false
+      expect(v3.socket.emit.calledOnceWithExactly('evt', v3Data)).to.be.true
+      expect(loggerErrorStub.called).to.be.false
     })
 
     it('logs an error and skips clients whose api version has no payload', function () {

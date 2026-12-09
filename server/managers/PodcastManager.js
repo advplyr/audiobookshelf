@@ -9,6 +9,7 @@ const fs = require('../libs/fsExtra')
 const { getPodcastFeed } = require('../utils/podcastUtils')
 const { removeFile, downloadFile, sanitizeFilename, filePathToPOSIX, getFileTimestampsWithIno } = require('../utils/fileUtils')
 const { levenshteinDistance } = require('../utils/index')
+const { ApiVersion } = require('../utils/constants')
 const opmlParser = require('../utils/parsers/parseOPML')
 const opmlGenerator = require('../utils/generators/opmlGenerator')
 const prober = require('../utils/prober')
@@ -206,7 +207,8 @@ class PodcastManager {
 
     const podcastEpisode = await Database.podcastEpisodeModel.createFromRssPodcastEpisode(this.currentDownload.rssPodcastEpisode, libraryItem.media.id, audioFile)
 
-    libraryItem.libraryFiles.push(libraryFile.toJSON())
+    const libraryFileJson = libraryFile.toJSON()
+    libraryItem.libraryFiles.push(libraryFileJson)
     // Re-calculating library item size because this wasnt being updated properly for podcasts in v2.20.0 and below
     let libraryItemSize = 0
     libraryItem.libraryFiles.forEach((lf) => {
@@ -219,6 +221,8 @@ class PodcastManager {
 
     libraryItem.media.podcastEpisodes.push(podcastEpisode)
 
+    /** @type {{ id: string, audioFileIno: string }|null} */
+    let removedOldestEpisode = null
     if (this.currentDownload.isAutoDownload) {
       // Check setting maxEpisodesToKeep and remove episode if necessary
       const numEpisodesWithPubDate = libraryItem.media.podcastEpisodes.filter((ep) => !!ep.publishedAt).length
@@ -239,6 +243,7 @@ class PodcastManager {
 
           // Remove library file
           libraryItem.libraryFiles = libraryItem.libraryFiles.filter((lf) => lf.ino !== episodeToRemove.audioFile.ino)
+          removedOldestEpisode = { id: episodeToRemove.id, audioFileIno: episodeToRemove.audioFile.ino }
         }
       }
     }
@@ -250,10 +255,49 @@ class PodcastManager {
       await libraryItem.media.save()
     }
 
-    const libraryItemJson = SocketAuthority.libraryItemEmitter('item_updated', libraryItem)
+    // Legacy clients get the expanded item (all episodes and library files) in item_updated and episode_added.
+    // v3 clients get payloads whose size does not depend on the podcast's episode count:
+    // - item_updated: the minified item (item-level changes: numEpisodes, size, numFiles, updatedAt)
+    // - episode_added: the episode, its libraryId, and the episode's new library file
+    // - episode_removed (v3 only): if the oldest episode was removed (maxEpisodesToKeep), its id and its library file's ino
+    const libraryItemFilter = (user) => user.checkCanAccessLibraryItem(libraryItem)
+    const libraryItemExpanded = libraryItem.toOldJSONExpanded()
+    const libraryItemMinified = libraryItem.toOldJSONMinified()
+    SocketAuthority.versionedEmitter(
+      'item_updated',
+      {
+        [ApiVersion.Legacy]: libraryItemExpanded,
+        [ApiVersion.V3]: libraryItemMinified
+      },
+      libraryItemFilter
+    )
+
     const podcastEpisodeExpanded = podcastEpisode.toOldJSONExpanded(libraryItem.id)
-    podcastEpisodeExpanded.libraryItem = libraryItemJson
-    SocketAuthority.emitter('episode_added', podcastEpisodeExpanded, (user) => user.checkCanAccessLibraryItem(libraryItem))
+    SocketAuthority.versionedEmitter(
+      'episode_added',
+      {
+        [ApiVersion.Legacy]: { ...podcastEpisodeExpanded, libraryItem: libraryItemExpanded },
+        [ApiVersion.V3]: { ...podcastEpisodeExpanded, libraryId: libraryItem.libraryId, libraryFile: libraryFileJson }
+      },
+      libraryItemFilter
+    )
+
+    if (removedOldestEpisode) {
+      SocketAuthority.versionedEmitter(
+        'episode_removed',
+        {
+          // Legacy clients get the removal through the expanded item_updated
+          [ApiVersion.Legacy]: null,
+          [ApiVersion.V3]: {
+            id: removedOldestEpisode.id,
+            libraryItemId: libraryItem.id,
+            libraryId: libraryItem.libraryId,
+            libraryFileIno: removedOldestEpisode.audioFileIno
+          }
+        },
+        libraryItemFilter
+      )
+    }
 
     if (this.currentDownload.isAutoDownload) {
       // Notifications only for auto downloaded episodes
