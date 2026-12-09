@@ -158,6 +158,25 @@ class SocketAuthority {
   }
 
   /**
+   * Emits updates to episodes of a podcast library item.
+   * Legacy clients get the expanded item in `item_updated`.
+   * v3 clients get only the updated episodes in `episodes_updated` and no `item_updated`, since the item itself did not change.
+   *
+   * @param {import('./models/LibraryItem')} libraryItem
+   * @param {import('./models/PodcastEpisode')[]} episodes updated episodes
+   */
+  podcastEpisodesUpdatedEmitter(libraryItem, episodes) {
+    const filter = (user) => user.checkCanAccessLibraryItem(libraryItem)
+    this.versionedEmitter('item_updated', { [ApiVersion.Legacy]: libraryItem.toOldJSONExpanded(), [ApiVersion.V3]: null }, filter)
+    const payload = {
+      libraryItemId: libraryItem.id,
+      libraryId: libraryItem.libraryId,
+      episodes: episodes.map((episode) => episode.toOldJSONExpanded(libraryItem.id))
+    }
+    this.versionedEmitter('episodes_updated', { [ApiVersion.Legacy]: null, [ApiVersion.V3]: payload }, filter)
+  }
+
+  /**
    * Emits event with library items to all clients that can access the library items
    * Note: Emits toOldJSONExpanded()
    *

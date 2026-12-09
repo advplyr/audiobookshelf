@@ -644,13 +644,13 @@ class PodcastController {
     }
 
     const overrideDetails = req.query.override === '1'
-    const episodesUpdated = await Scanner.quickMatchPodcastEpisodes(req.libraryItem, { overrideDetails })
-    if (episodesUpdated) {
-      SocketAuthority.libraryItemEmitter('item_updated', req.libraryItem)
+    const updatedEpisodes = await Scanner.quickMatchPodcastEpisodes(req.libraryItem, { overrideDetails })
+    if (updatedEpisodes.length) {
+      SocketAuthority.podcastEpisodesUpdatedEmitter(req.libraryItem, updatedEpisodes)
     }
 
     res.json({
-      numEpisodesUpdated: episodesUpdated
+      numEpisodesUpdated: updatedEpisodes.length
     })
   }
 
@@ -688,7 +688,7 @@ class PodcastController {
   /**
    * POST: /api/podcasts/episodes/batch/update
    * Batch-update metadata for multiple podcast episodes in a single transaction.
-   * Emits one `item_updated` socket event per modified podcast. Requires `user.canUpdate`.
+   * Emits one `item_updated` socket event per modified podcast (v3 clients: `episodes_updated` instead). Requires `user.canUpdate`.
    *
    * Request body:
    *   `Array<{ libraryItemId: string, episodeId: string, payload: EpisodeUpdatePayload }>`
@@ -721,7 +721,8 @@ class PodcastController {
         return res.status(404).send('Episodes not found')
       }
 
-      const updatedLibraryItems = new Set()
+      /** @type {Map<import('../models/LibraryItem'), import('../models/PodcastEpisode')[]>} */
+      const updatedEpisodesByLibraryItem = new Map()
       let episodesUpdated = 0
 
       await Database.sequelize.transaction(async (transaction) => {
@@ -732,15 +733,16 @@ class PodcastController {
           episode.set(updatePayload)
           if (episode.changed()) {
             await episode.save({ transaction })
-            updatedLibraryItems.add(libraryItem)
+            if (!updatedEpisodesByLibraryItem.has(libraryItem)) updatedEpisodesByLibraryItem.set(libraryItem, [])
+            updatedEpisodesByLibraryItem.get(libraryItem).push(episode)
             episodesUpdated++
           }
         }
       })
 
-      for (const libraryItem of updatedLibraryItems) {
+      for (const [libraryItem, updatedEpisodes] of updatedEpisodesByLibraryItem) {
         Logger.info(`[PodcastController] Batch updated episodes for podcast "${libraryItem.media.title}"`)
-        SocketAuthority.libraryItemEmitter('item_updated', libraryItem)
+        SocketAuthority.podcastEpisodesUpdatedEmitter(libraryItem, updatedEpisodes)
       }
 
       res.json({ success: true, updates: episodesUpdated })
@@ -896,7 +898,7 @@ class PodcastController {
         Logger.info(`[PodcastController] Updated episode "${episode.title}" keys`, episode.changed())
         await episode.save()
 
-        SocketAuthority.libraryItemEmitter('item_updated', req.libraryItem)
+        SocketAuthority.podcastEpisodesUpdatedEmitter(req.libraryItem, [episode])
       } else {
         Logger.info(`[PodcastController] No changes to episode "${episode.title}"`)
       }

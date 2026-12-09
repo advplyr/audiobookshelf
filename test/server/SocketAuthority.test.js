@@ -180,6 +180,38 @@ describe('SocketAuthority', function () {
     })
   })
 
+  describe('podcastEpisodesUpdatedEmitter', function () {
+    it('sends legacy clients the expanded item and v3 clients only the updated episodes', function () {
+      const libraryItem = makeLibraryItem('li1')
+      const legacy = addClient('s1', undefined, ApiVersion.Legacy)
+      const v3 = addClient('s2', undefined, ApiVersion.V3)
+      const denied = addClient('s3', () => false, ApiVersion.V3)
+      const episodes = [
+        { id: 'ep1', toOldJSONExpanded: sinon.spy((libraryItemId) => ({ id: 'ep1', libraryItemId })) },
+        { id: 'ep2', toOldJSONExpanded: sinon.spy((libraryItemId) => ({ id: 'ep2', libraryItemId })) }
+      ]
+
+      SocketAuthority.podcastEpisodesUpdatedEmitter(libraryItem, episodes)
+
+      expect(denied.socket.emit.called).to.be.false
+      expect(legacy.socket.emit.calledOnce).to.be.true
+      expect(legacy.socket.emit.firstCall.args).to.deep.equal(['item_updated', { id: 'li1', expanded: true }])
+      expect(v3.socket.emit.calledOnce).to.be.true
+      expect(v3.socket.emit.firstCall.args).to.deep.equal([
+        'episodes_updated',
+        {
+          libraryItemId: 'li1',
+          libraryId: 'lib1',
+          episodes: [
+            { id: 'ep1', libraryItemId: 'li1' },
+            { id: 'ep2', libraryItemId: 'li1' }
+          ]
+        }
+      ])
+      expect(libraryItem.toOldJSONMinified.called).to.be.false
+    })
+  })
+
   describe('libraryItemsEmitter', function () {
     it('serializes each item once and reuses the JSON across clients', function () {
       const li1 = makeLibraryItem('li1')
