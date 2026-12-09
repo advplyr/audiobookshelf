@@ -3,13 +3,14 @@ const Logger = require('./Logger')
 const Database = require('./Database')
 const TokenManager = require('./auth/TokenManager')
 const CoverSearchManager = require('./managers/CoverSearchManager')
-const { LogLevel } = require('./utils/constants')
+const { LogLevel, ApiVersion } = require('./utils/constants')
 
 /**
  * @typedef SocketClient
  * @property {string} id socket id
  * @property {SocketIO.Socket} socket
  * @property {number} connected_at
+ * @property {number} apiVersion ApiVersion of the socket.io server the client connected to
  * @property {import('./models/User')} user
  */
 
@@ -163,16 +164,22 @@ class SocketAuthority {
       }
     }
 
-    const ioServer = new SocketIO.Server(Server.server, socketIoOptions)
-    ioServer.path = '/socket.io'
-    this.socketIoServers.push(ioServer)
+    const addSocketIoServer = (path, apiVersion) => {
+      const io = new SocketIO.Server(Server.server, { ...socketIoOptions, path })
+      io.path = path
+      io.apiVersion = apiVersion
+      this.socketIoServers.push(io)
+    }
 
+    // Legacy sockets (mobile apps, third-party clients) and v3 sockets (React web client, see /v3/api).
+    // v3 event payloads may diverge from the legacy ones.
+    // Each is served at the bare path and, if set, under the router base path, so they work for clients
+    // that don't know the base path and behind reverse proxies that strip it (like the API routes)
+    addSocketIoServer('/socket.io', ApiVersion.Legacy)
+    addSocketIoServer('/v3/socket.io', ApiVersion.V3)
     if (global.RouterBasePath) {
-      // open a separate socket.io server for the router base path, keeping the original server open for legacy clients
-      const ioBasePath = `${global.RouterBasePath}/socket.io`
-      const ioBasePathServer = new SocketIO.Server(Server.server, { ...socketIoOptions, path: ioBasePath })
-      ioBasePathServer.path = ioBasePath
-      this.socketIoServers.push(ioBasePathServer)
+      addSocketIoServer(`${global.RouterBasePath}/socket.io`, ApiVersion.Legacy)
+      addSocketIoServer(`${global.RouterBasePath}/v3/socket.io`, ApiVersion.V3)
     }
 
     this.socketIoServers.forEach((io) => {
@@ -180,7 +187,8 @@ class SocketAuthority {
         this.clients[socket.id] = {
           id: socket.id,
           socket,
-          connected_at: Date.now()
+          connected_at: Date.now(),
+          apiVersion: io.apiVersion
         }
         socket.sheepClient = this.clients[socket.id]
 

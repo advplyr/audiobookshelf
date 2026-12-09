@@ -1,6 +1,9 @@
 const { expect } = require('chai')
 const sinon = require('sinon')
+const http = require('http')
 const SocketAuthority = require('../../server/SocketAuthority')
+const Logger = require('../../server/Logger')
+const { ApiVersion } = require('../../server/utils/constants')
 
 describe('SocketAuthority', function () {
   let originalClients
@@ -105,6 +108,84 @@ describe('SocketAuthority', function () {
       expect(onlyLi2.socket.emit.calledOnce).to.be.true
       expect(onlyLi2.socket.emit.firstCall.args[1]).to.deep.equal([{ id: 'li2', expanded: true }])
       expect(none.socket.emit.called).to.be.false
+    })
+  })
+
+  describe('initialize', function () {
+    let originalRouterBasePath
+    let originalSocketIoServers
+    let httpServer
+
+    beforeEach(function () {
+      originalRouterBasePath = global.RouterBasePath
+      originalSocketIoServers = SocketAuthority.socketIoServers
+      SocketAuthority.socketIoServers = []
+      sinon.stub(Logger, 'info')
+      sinon.stub(Logger, 'debug')
+    })
+
+    afterEach(async function () {
+      await SocketAuthority.close()
+      if (httpServer?.listening) await new Promise((resolve) => httpServer.close(resolve))
+      httpServer = null
+      SocketAuthority.socketIoServers = originalSocketIoServers
+      global.RouterBasePath = originalRouterBasePath
+    })
+
+    async function startServer(routerBasePath) {
+      global.RouterBasePath = routerBasePath
+      httpServer = http.createServer()
+      SocketAuthority.initialize({ server: httpServer })
+      await new Promise((resolve) => httpServer.listen(0, '127.0.0.1', resolve))
+      return `http://127.0.0.1:${httpServer.address().port}`
+    }
+
+    /**
+     * Opens a socket.io connection with the engine.io polling transport and returns the connected client record
+     *
+     * @param {string} baseUrl
+     * @param {string} path socket.io path
+     */
+    async function connect(baseUrl, path) {
+      const handshake = await fetch(`${baseUrl}${path}/?EIO=4&transport=polling`).then((r) => r.text())
+      const { sid } = JSON.parse(handshake.slice(1)) // engine.io "open" packet: 0{...}
+      await fetch(`${baseUrl}${path}/?EIO=4&transport=polling&sid=${sid}`, { method: 'POST', body: '40' }) // socket.io CONNECT to "/"
+      await fetch(`${baseUrl}${path}/?EIO=4&transport=polling&sid=${sid}`) // receive CONNECT ack
+      return Object.values(SocketAuthority.clients).find((c) => c.socket.conn.id === sid)
+    }
+
+    it('opens legacy and v3 socket.io servers without a router base path', async function () {
+      await startServer('')
+
+      expect(SocketAuthority.socketIoServers.map((io) => [io.path, io.apiVersion])).to.deep.equal([
+        ['/socket.io', ApiVersion.Legacy],
+        ['/v3/socket.io', ApiVersion.V3]
+      ])
+    })
+
+    it('also opens legacy and v3 socket.io servers under the router base path when set', async function () {
+      await startServer('/abs')
+
+      expect(SocketAuthority.socketIoServers.map((io) => [io.path, io.apiVersion])).to.deep.equal([
+        ['/socket.io', ApiVersion.Legacy],
+        ['/v3/socket.io', ApiVersion.V3],
+        ['/abs/socket.io', ApiVersion.Legacy],
+        ['/abs/v3/socket.io', ApiVersion.V3]
+      ])
+    })
+
+    it('records the api version of the socket.io server each client connected to', async function () {
+      const baseUrl = await startServer('/abs')
+
+      const legacyClient = await connect(baseUrl, '/socket.io')
+      const v3Client = await connect(baseUrl, '/v3/socket.io')
+      const basePathLegacyClient = await connect(baseUrl, '/abs/socket.io')
+      const basePathV3Client = await connect(baseUrl, '/abs/v3/socket.io')
+
+      expect(legacyClient.apiVersion).to.equal(ApiVersion.Legacy)
+      expect(v3Client.apiVersion).to.equal(ApiVersion.V3)
+      expect(basePathLegacyClient.apiVersion).to.equal(ApiVersion.Legacy)
+      expect(basePathV3Client.apiVersion).to.equal(ApiVersion.V3)
     })
   })
 })
