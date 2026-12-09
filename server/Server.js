@@ -16,6 +16,7 @@ const fileUtils = require('./utils/fileUtils')
 const { sweepUploadTempFiles } = require('./utils/fileUploadMiddleware')
 const { toNumber } = require('./utils/index')
 const { getRequestOrigin } = require('./utils/requestUtils')
+const { ApiVersion } = require('./utils/constants')
 const Logger = require('./Logger')
 
 const Auth = require('./Auth')
@@ -386,7 +387,16 @@ class Server {
     // Skip body parsing for internal-api routes so Next.js receives the unread request stream
     router.use(/^(?!\/internal-api).*/, express.urlencoded({ extended: true, limit: '5mb' }), express.json({ limit: '10mb' }))
 
-    router.use('/api', this.auth.ifAuthNeeded(this.authMiddleware.bind(this)), this.apiRouter.router)
+    // The same API routes are served under two prefixes. Handlers can branch on req.apiVersion
+    //  /api    - legacy clients (mobile apps, third-party clients). Response shapes must not change.
+    //  /v3/api - React web client. Responses may diverge from /api.
+    const setApiVersion = (apiVersion) => (req, res, next) => {
+      req.apiVersion = apiVersion
+      next()
+    }
+    const apiAuthMiddleware = this.auth.ifAuthNeeded(this.authMiddleware.bind(this))
+    router.use('/api', setApiVersion(ApiVersion.Legacy), apiAuthMiddleware, this.apiRouter.router)
+    router.use('/v3/api', setApiVersion(ApiVersion.V3), apiAuthMiddleware, this.apiRouter.router)
     router.use('/hls', this.hlsRouter.router)
     router.use('/public', this.publicRouter.router)
 
