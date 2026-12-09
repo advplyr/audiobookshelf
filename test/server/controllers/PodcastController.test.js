@@ -714,6 +714,7 @@ describe('PodcastController batch episode endpoints', () => {
       const cacheStub = sinon.stub(libraryItemsPodcastFilters, 'clearCountCache')
       const fsRemoveStub = sinon.stub(fs, 'remove').resolves()
       const emitStub = sinon.stub(SocketAuthority, 'libraryItemEmitter')
+      const removedEmitStub = sinon.stub(SocketAuthority, 'podcastEpisodesRemovedEmitter')
 
       const res = createFakeRes()
       await PodcastController.batchDeleteEpisodes(
@@ -753,9 +754,13 @@ describe('PodcastController batch episode endpoints', () => {
       expect(podcast2.numEpisodes).to.equal(0)
 
       expect(emitStub.callCount).to.equal(2)
-      expect(emitStub.getCalls().map((c) => [c.args[0], c.args[1].id])).to.deep.equal([
-        ['item_updated', podcastItem1.id],
-        ['item_updated', podcastItem2.id]
+      expect(emitStub.getCalls().map((c) => [c.args[0], c.args[1].id, c.args[2]])).to.deep.equal([
+        ['item_updated', podcastItem1.id, { v3Minified: true }],
+        ['item_updated', podcastItem2.id, { v3Minified: true }]
+      ])
+      expect(removedEmitStub.getCalls().map((c) => [c.args[0].id, c.args[1].map((ep) => ep.id)])).to.deep.equal([
+        [podcastItem1.id, [episode1.id]],
+        [podcastItem2.id, [episode3.id]]
       ])
     })
 
@@ -814,6 +819,31 @@ describe('PodcastController batch episode endpoints', () => {
       expect(res.send.calledOnceWith('Failed to delete episodes')).to.be.true
       expect(fsRemoveStub.called).to.be.false
       expect(emitStub.called).to.be.false
+    })
+  })
+
+  describe('removeEpisode', () => {
+    it('removes the episode and its library file, and emits a v3-minified item_updated plus episodes_removed', async () => {
+      podcastItem1.libraryFiles = [{ ino: '101' }, { ino: '102' }]
+      podcastItem1.changed('libraryFiles', true)
+      await podcastItem1.save()
+      const libraryItem = await Database.libraryItemModel.getExpandedById(podcastItem1.id)
+
+      sinon.stub(Database.playlistModel, 'removeMediaItemsFromPlaylists').resolves()
+      const emitStub = sinon.stub(SocketAuthority, 'libraryItemEmitter')
+      const removedEmitStub = sinon.stub(SocketAuthority, 'podcastEpisodesRemovedEmitter')
+
+      const res = createFakeRes()
+      await PodcastController.removeEpisode({ user, query: {}, params: { episodeId: episode1.id }, libraryItem }, res)
+
+      expect(res.json.calledOnce).to.be.true
+      expect(await Database.podcastEpisodeModel.findByPk(episode1.id)).to.be.null
+      expect(libraryItem.libraryFiles.map((f) => f.ino)).to.deep.equal(['102'])
+
+      expect(emitStub.calledOnceWith('item_updated', libraryItem, { v3Minified: true })).to.be.true
+      expect(removedEmitStub.calledOnce).to.be.true
+      expect(removedEmitStub.firstCall.args[0]).to.equal(libraryItem)
+      expect(removedEmitStub.firstCall.args[1].map((ep) => ep.id)).to.deep.equal([episode1.id])
     })
   })
 

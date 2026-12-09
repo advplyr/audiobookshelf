@@ -126,11 +126,35 @@ class SocketAuthority {
    *
    * @param {string} evt
    * @param {import('./models/LibraryItem')} libraryItem
+   * @param {Object} [options]
+   * @param {boolean} [options.v3Minified] send v3 clients toOldJSONMinified() instead. Use when v3 clients get the
+   *   episode-level changes in separate events (e.g. episodes_removed), so the payload does not grow with the episode count
    */
-  libraryItemEmitter(evt, libraryItem) {
+  libraryItemEmitter(evt, libraryItem, { v3Minified = false } = {}) {
     // Serialize once for all clients
     const libraryItemJson = libraryItem.toOldJSONExpanded()
-    this.emitter(evt, libraryItemJson, (user) => user.checkCanAccessLibraryItem(libraryItem))
+    const filter = (user) => user.checkCanAccessLibraryItem(libraryItem)
+    if (!v3Minified) {
+      this.emitter(evt, libraryItemJson, filter)
+      return
+    }
+    this.versionedEmitter(evt, { [ApiVersion.Legacy]: libraryItemJson, [ApiVersion.V3]: libraryItem.toOldJSONMinified() }, filter)
+  }
+
+  /**
+   * Emits the v3-only `episodes_removed` event for episodes removed from a podcast library item.
+   * Legacy clients get removals through the expanded `item_updated`.
+   *
+   * @param {import('./models/LibraryItem')} libraryItem
+   * @param {import('./models/PodcastEpisode')[]} episodes removed episodes
+   */
+  podcastEpisodesRemovedEmitter(libraryItem, episodes) {
+    const payload = {
+      libraryItemId: libraryItem.id,
+      libraryId: libraryItem.libraryId,
+      episodes: episodes.map((episode) => ({ id: episode.id, libraryFileIno: episode.audioFile?.ino || null }))
+    }
+    this.versionedEmitter('episodes_removed', { [ApiVersion.Legacy]: null, [ApiVersion.V3]: payload }, (user) => user.checkCanAccessLibraryItem(libraryItem))
   }
 
   /**

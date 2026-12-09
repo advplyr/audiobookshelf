@@ -221,7 +221,7 @@ class PodcastManager {
 
     libraryItem.media.podcastEpisodes.push(podcastEpisode)
 
-    /** @type {{ id: string, audioFileIno: string }|null} */
+    /** @type {import('../models/PodcastEpisode')|null} */
     let removedOldestEpisode = null
     if (this.currentDownload.isAutoDownload) {
       // Check setting maxEpisodesToKeep and remove episode if necessary
@@ -243,7 +243,7 @@ class PodcastManager {
 
           // Remove library file
           libraryItem.libraryFiles = libraryItem.libraryFiles.filter((lf) => lf.ino !== episodeToRemove.audioFile.ino)
-          removedOldestEpisode = { id: episodeToRemove.id, audioFileIno: episodeToRemove.audioFile.ino }
+          removedOldestEpisode = episodeToRemove
         }
       }
     }
@@ -259,7 +259,7 @@ class PodcastManager {
     // v3 clients get payloads whose size does not depend on the podcast's episode count:
     // - item_updated: the minified item (item-level changes: numEpisodes, size, numFiles, updatedAt)
     // - episode_added: the episode, its libraryId, and the episode's new library file
-    // - episode_removed (v3 only): if the oldest episode was removed (maxEpisodesToKeep), its id and its library file's ino
+    // - episodes_removed (v3 only): if the oldest episode was removed (maxEpisodesToKeep)
     const libraryItemFilter = (user) => user.checkCanAccessLibraryItem(libraryItem)
     const libraryItemExpanded = libraryItem.toOldJSONExpanded()
     const libraryItemMinified = libraryItem.toOldJSONMinified()
@@ -283,20 +283,7 @@ class PodcastManager {
     )
 
     if (removedOldestEpisode) {
-      SocketAuthority.versionedEmitter(
-        'episode_removed',
-        {
-          // Legacy clients get the removal through the expanded item_updated
-          [ApiVersion.Legacy]: null,
-          [ApiVersion.V3]: {
-            id: removedOldestEpisode.id,
-            libraryItemId: libraryItem.id,
-            libraryId: libraryItem.libraryId,
-            libraryFileIno: removedOldestEpisode.audioFileIno
-          }
-        },
-        libraryItemFilter
-      )
+      SocketAuthority.podcastEpisodesRemovedEmitter(libraryItem, [removedOldestEpisode])
     }
 
     if (this.currentDownload.isAutoDownload) {

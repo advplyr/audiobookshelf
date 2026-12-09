@@ -753,7 +753,7 @@ class PodcastController {
   /**
    * POST: /api/podcasts/episodes/batch/delete?hard=1
    * Batch-delete multiple podcast episodes, cleaning up playlists, media progress, and library files.
-   * Emits one `item_updated` socket event per modified podcast. Requires `user.canDelete`.
+   * Emits one `item_updated` socket event per modified podcast (v3 clients: minified item plus `episodes_removed`). Requires `user.canDelete`.
    *
    * Query params:
    * - `hard`: `'1'` to also delete episode audio files from disk
@@ -810,7 +810,9 @@ class PodcastController {
 
       for (const [libraryItem, episodesToRemove] of matchedByLibraryItem) {
         Logger.info(`[PodcastController] Batch deleted ${episodesToRemove.length} episode(s) from podcast "${libraryItem.media.title}"`)
-        SocketAuthority.libraryItemEmitter('item_updated', libraryItem)
+        // v3 clients get the minified item and the removed episodes in episodes_removed
+        SocketAuthority.libraryItemEmitter('item_updated', libraryItem, { v3Minified: true })
+        SocketAuthority.podcastEpisodesRemovedEmitter(libraryItem, episodesToRemove)
       }
 
       res.json({ success: true, removed: removedEpisodeIds.length })
@@ -980,7 +982,9 @@ class PodcastController {
     req.libraryItem.media.numEpisodes = req.libraryItem.media.podcastEpisodes.length
     await req.libraryItem.media.save()
 
-    SocketAuthority.libraryItemEmitter('item_updated', req.libraryItem)
+    // v3 clients get the minified item and the removed episode in episodes_removed
+    SocketAuthority.libraryItemEmitter('item_updated', req.libraryItem, { v3Minified: true })
+    SocketAuthority.podcastEpisodesRemovedEmitter(req.libraryItem, [episode])
     res.json(req.libraryItem.toOldJSON())
   }
 

@@ -111,17 +111,17 @@ describe('PodcastManager', function () {
       expect(payloads.episode_added).to.deep.equal({ id: 'ep1', libraryItemId: 'li1', libraryId: 'lib1', libraryFile: libraryFileJson })
     })
 
-    it('does not send episode_removed when no episode was removed', async function () {
+    it('does not send episodes_removed when no episode was removed', async function () {
       const legacy = addClient('s1')
       const v3 = addClient('s2', undefined, ApiVersion.V3)
 
       await podcastManager.scanAddPodcastEpisodeAudioFile()
 
-      expect(emittedPayloads(legacy)).to.not.have.property('episode_removed')
-      expect(emittedPayloads(v3)).to.not.have.property('episode_removed')
+      expect(emittedPayloads(legacy)).to.not.have.property('episodes_removed')
+      expect(emittedPayloads(v3)).to.not.have.property('episodes_removed')
     })
 
-    it('sends v3 clients episode_removed when the oldest episode was removed, keeping item_updated minified', async function () {
+    it('sends v3 clients episodes_removed when the oldest episode was removed, keeping item_updated minified', async function () {
       const oldEpisode = { id: 'ep0', publishedAt: 1, audioFile: { ino: '0' }, destroy: sinon.stub().resolves() }
       libraryItem.media.podcastEpisodes = [oldEpisode]
       libraryItem.media.maxEpisodesToKeep = 1
@@ -140,15 +140,15 @@ describe('PodcastManager', function () {
       const libraryItemMinified = libraryItem.toOldJSONMinified.firstCall.returnValue
 
       const v3Payloads = emittedPayloads(v3)
-      expect(v3.socket.emit.getCalls().map((call) => call.args[0])).to.deep.equal(['item_updated', 'episode_added', 'episode_removed'])
+      expect(v3.socket.emit.getCalls().map((call) => call.args[0])).to.deep.equal(['item_updated', 'episode_added', 'episodes_removed'])
       expect(v3Payloads.item_updated).to.equal(libraryItemMinified)
       expect(v3Payloads.episode_added).to.not.have.property('libraryItem')
-      expect(v3Payloads.episode_removed).to.deep.equal({ id: 'ep0', libraryItemId: 'li1', libraryId: 'lib1', libraryFileIno: '0' })
+      expect(v3Payloads.episodes_removed).to.deep.equal({ libraryItemId: 'li1', libraryId: 'lib1', episodes: [{ id: 'ep0', libraryFileIno: '0' }] })
 
-      // Legacy clients get the removal through the expanded item_updated, and no episode_removed
+      // Legacy clients get the removal through the expanded item_updated, and no episodes_removed
       const legacyPayloads = emittedPayloads(legacy)
       expect(legacyPayloads.item_updated).to.equal(libraryItem.toOldJSONExpanded.firstCall.returnValue)
-      expect(legacyPayloads).to.not.have.property('episode_removed')
+      expect(legacyPayloads).to.not.have.property('episodes_removed')
     })
   })
 })
