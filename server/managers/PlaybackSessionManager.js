@@ -124,6 +124,26 @@ class PlaybackSessionManager {
    * @param {*} deviceInfo
    * @returns
    */
+  /**
+   * A session cannot have more listening time than the time between its start and its last update.
+   * Returns true when the times needed for the check are missing, so older clients keep working.
+   *
+   * @param {number} timeListening seconds
+   * @param {number} startedAt ms since epoch
+   * @param {number} updatedAt ms since epoch
+   * @returns {boolean}
+   */
+  isPlausibleTimeListening(timeListening, startedAt, updatedAt) {
+    const seconds = Number(timeListening)
+    if (timeListening == null) return true
+    if (!Number.isFinite(seconds) || seconds < 0) return false
+    const start = Number(startedAt)
+    const end = Number(updatedAt)
+    if (!Number.isFinite(start) || !Number.isFinite(end) || start <= 0 || end < start) return true
+    // One minute of slack for clock differences between client and server
+    return seconds <= (end - start) / 1000 + 60
+  }
+
   async syncLocalSession(user, sessionJson, deviceInfo) {
     // TODO: Combine libraryItem query with library query
     const libraryItem = await Database.libraryItemModel.getExpandedById(sessionJson.libraryItemId)
@@ -179,6 +199,11 @@ class PlaybackSessionManager {
     let session = await Database.getPlaybackSession(sessionJson.id)
     if (!session) {
       // New session from local
+      if (!this.isPlausibleTimeListening(sessionJson.timeListening, sessionJson.startedAt, sessionJson.updatedAt)) {
+        const maxTimeListening = Math.max(0, Math.floor((Number(sessionJson.updatedAt) - Number(sessionJson.startedAt)) / 1000))
+        Logger.warn(`[PlaybackSessionManager] syncLocalSession: timeListening ${sessionJson.timeListening} for new session "${sessionJson.displayTitle}" (${sessionJson.id}) is more than the session lasted, using ${maxTimeListening}`)
+        sessionJson.timeListening = maxTimeListening
+      }
       session = new PlaybackSession(sessionJson)
       session.deviceInfo = deviceInfo
 
@@ -206,7 +231,13 @@ class PlaybackSessionManager {
       await Database.createPlaybackSession(session)
     } else {
       session.currentTime = sessionJson.currentTime
-      session.timeListening = sessionJson.timeListening
+      // The client keeps its own count. Only take it over when it fits in the time the session has existed,
+      // otherwise keep the time counted from the regular syncs.
+      if (this.isPlausibleTimeListening(sessionJson.timeListening, session.startedAt, sessionJson.updatedAt)) {
+        session.timeListening = sessionJson.timeListening
+      } else {
+        Logger.warn(`[PlaybackSessionManager] syncLocalSession: Ignoring timeListening ${sessionJson.timeListening} for session "${session.displayTitle}" (${session.id}) because it is more than the session lasted (keeping ${session.timeListening})`)
+      }
       session.updatedAt = sessionJson.updatedAt
 
       let jsDate = new Date(sessionJson.updatedAt)
