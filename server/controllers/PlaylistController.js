@@ -73,13 +73,21 @@ class PlaylistController {
     if (isPodcast) {
       const podcastEpisodeIds = items.map((i) => i.episodeId)
       const podcastEpisodes = await Database.podcastEpisodeModel.findAll({
-        attributes: ['id'],
+        attributes: ['id', 'podcastId'],
         where: {
           id: podcastEpisodeIds
         }
       })
       if (podcastEpisodes.length !== podcastEpisodeIds.length) {
         return res.status(400).send('Invalid playlist data. Invalid podcast episodes')
+      }
+      for (const item of items) {
+        const libraryItem = libraryItems.find((li) => li.id === item.libraryItemId)
+        const episode = podcastEpisodes.find((pe) => pe.id === item.episodeId)
+        if (episode.podcastId !== libraryItem.mediaId) {
+          Logger.warn(`[PlaylistController] User "${req.user.username}" attempted to add episode "${item.episodeId}" to a playlist for a different podcast`)
+          return res.status(400).send('Invalid playlist data. Invalid podcast episodes')
+        }
       }
     }
 
@@ -413,6 +421,10 @@ class PlaylistController {
     let order = req.playlist.playlistMediaItems.length + 1
     for (const item of req.body.items) {
       const libraryItem = libraryItems.find((li) => li.id === item.libraryItemId)
+      if (item.episodeId && !libraryItem.media.podcastEpisodes?.some((pe) => pe.id === item.episodeId)) {
+        Logger.warn(`[PlaylistController] User "${req.user.username}" attempted to add episode "${item.episodeId}" to a playlist for a different podcast`)
+        return res.status(400).send('Episode not found in library item')
+      }
 
       const mediaItemId = item.episodeId || libraryItem.media.id
       if (req.playlist.playlistMediaItems.some((pmi) => pmi.mediaItemId === mediaItemId)) {
