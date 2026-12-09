@@ -49,6 +49,16 @@ describe('SocketAuthority', function () {
       }
     })
 
+    it('returns the emitted JSON so callers can reuse it', function () {
+      const libraryItem = makeLibraryItem('li1')
+      const c1 = addClient('s1')
+
+      const returned = SocketAuthority.libraryItemEmitter('item_updated', libraryItem)
+
+      expect(returned).to.equal(c1.socket.emit.firstCall.args[1])
+      expect(libraryItem.toOldJSONExpanded.callCount).to.equal(1)
+    })
+
     it('keeps the per-client access check', function () {
       const libraryItem = makeLibraryItem('li1')
       const allowed = addClient('s1', () => true)

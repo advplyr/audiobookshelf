@@ -100,11 +100,13 @@ class SocketAuthority {
    *
    * @param {string} evt
    * @param {import('./models/LibraryItem')} libraryItem
+   * @returns {object} the emitted toOldJSONExpanded() payload, so callers can reuse it
    */
   libraryItemEmitter(evt, libraryItem) {
     // Serialize once for all clients
     const libraryItemJson = libraryItem.toOldJSONExpanded()
     this.emitter(evt, libraryItemJson, (user) => user.checkCanAccessLibraryItem(libraryItem))
+    return libraryItemJson
   }
 
   /**

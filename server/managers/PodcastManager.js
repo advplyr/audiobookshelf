@@ -250,9 +250,9 @@ class PodcastManager {
       await libraryItem.media.save()
     }
 
-    SocketAuthority.libraryItemEmitter('item_updated', libraryItem)
+    const libraryItemJson = SocketAuthority.libraryItemEmitter('item_updated', libraryItem)
     const podcastEpisodeExpanded = podcastEpisode.toOldJSONExpanded(libraryItem.id)
-    podcastEpisodeExpanded.libraryItem = libraryItem.toOldJSONExpanded()
+    podcastEpisodeExpanded.libraryItem = libraryItemJson
     SocketAuthority.emitter('episode_added', podcastEpisodeExpanded)
 
     if (this.currentDownload.isAutoDownload) {
