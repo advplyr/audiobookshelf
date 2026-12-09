@@ -65,6 +65,28 @@ class SocketAuthority {
     }
   }
 
+  /**
+   * Emits event to all authorized clients, with the payload for each client's API version
+   * (legacy /socket.io or v3 /v3/socket.io). Build each payload once and pass it here.
+   *
+   * @param {string} evt
+   * @param {Object<number, any>} dataByApiVersion payload keyed by ApiVersion, e.g. { [ApiVersion.Legacy]: legacyData, [ApiVersion.V3]: v3Data }
+   * @param {Function} [filter] optional filter function to only send event to specific users
+   */
+  versionedEmitter(evt, dataByApiVersion, filter = null) {
+    for (const socketId in this.clients) {
+      const client = this.clients[socketId]
+      if (!client.user) continue
+      if (filter && !filter(client.user)) continue
+
+      if (!(client.apiVersion in dataByApiVersion)) {
+        Logger.error(`[SocketAuthority] versionedEmitter: no "${evt}" payload for api version ${client.apiVersion}`)
+        continue
+      }
+      client.socket.emit(evt, dataByApiVersion[client.apiVersion])
+    }
+  }
+
   // Emits event to all clients for a specific user
   clientEmitter(userId, evt, data) {
     const clients = this.getClientsForUser(userId)

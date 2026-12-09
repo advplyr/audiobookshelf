@@ -11,10 +11,12 @@ describe('SocketAuthority', function () {
   /**
    * @param {string} id
    * @param {(li: any) => boolean} [canAccess]
+   * @param {number} [apiVersion]
    */
-  function addClient(id, canAccess = () => true) {
+  function addClient(id, canAccess = () => true, apiVersion = ApiVersion.Legacy) {
     const client = {
       id,
+      apiVersion,
       socket: { emit: sinon.stub() },
       user: { checkCanAccessLibraryItem: sinon.spy(canAccess) }
     }
@@ -75,6 +77,45 @@ describe('SocketAuthority', function () {
       expect(denied.socket.emit.called).to.be.false
       expect(unauthenticated.socket.emit.called).to.be.false
       expect(denied.user.checkCanAccessLibraryItem.calledOnceWithExactly(libraryItem)).to.be.true
+    })
+  })
+
+  describe('versionedEmitter', function () {
+    it('sends each client the payload for its api version', function () {
+      const legacy = addClient('s1', undefined, ApiVersion.Legacy)
+      const v3 = addClient('s2', undefined, ApiVersion.V3)
+      const legacyData = { shape: 'legacy' }
+      const v3Data = { shape: 'v3' }
+
+      SocketAuthority.versionedEmitter('evt', { [ApiVersion.Legacy]: legacyData, [ApiVersion.V3]: v3Data })
+
+      expect(legacy.socket.emit.calledOnceWithExactly('evt', legacyData)).to.be.true
+      expect(v3.socket.emit.calledOnceWithExactly('evt', v3Data)).to.be.true
+    })
+
+    it('applies the user filter and skips unauthenticated clients', function () {
+      const allowed = addClient('s1', undefined, ApiVersion.V3)
+      const denied = addClient('s2', undefined, ApiVersion.V3)
+      const unauthenticated = { id: 's3', apiVersion: ApiVersion.V3, socket: { emit: sinon.stub() } }
+      SocketAuthority.clients.s3 = unauthenticated
+
+      SocketAuthority.versionedEmitter('evt', { [ApiVersion.Legacy]: {}, [ApiVersion.V3]: {} }, (user) => user === allowed.user)
+
+      expect(allowed.socket.emit.calledOnce).to.be.true
+      expect(denied.socket.emit.called).to.be.false
+      expect(unauthenticated.socket.emit.called).to.be.false
+    })
+
+    it('logs an error and skips clients whose api version has no payload', function () {
+      const loggerErrorStub = sinon.stub(Logger, 'error')
+      const legacy = addClient('s1', undefined, ApiVersion.Legacy)
+      const v3 = addClient('s2', undefined, ApiVersion.V3)
+
+      SocketAuthority.versionedEmitter('evt', { [ApiVersion.Legacy]: { shape: 'legacy' } })
+
+      expect(legacy.socket.emit.calledOnce).to.be.true
+      expect(v3.socket.emit.called).to.be.false
+      expect(loggerErrorStub.calledOnce).to.be.true
     })
   })
 
