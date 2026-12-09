@@ -253,7 +253,7 @@ class PodcastManager {
     const libraryItemJson = SocketAuthority.libraryItemEmitter('item_updated', libraryItem)
     const podcastEpisodeExpanded = podcastEpisode.toOldJSONExpanded(libraryItem.id)
     podcastEpisodeExpanded.libraryItem = libraryItemJson
-    SocketAuthority.emitter('episode_added', podcastEpisodeExpanded)
+    SocketAuthority.emitter('episode_added', podcastEpisodeExpanded, (user) => user.checkCanAccessLibraryItem(libraryItem))
 
     if (this.currentDownload.isAutoDownload) {
       // Notifications only for auto downloaded episodes
