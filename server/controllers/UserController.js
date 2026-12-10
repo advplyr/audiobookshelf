@@ -412,6 +412,11 @@ class UserController {
    * @param {Response} res
    */
   async unlinkFromOpenID(req, res) {
+    if (req.reqUser.isRoot && !req.user.isRoot) {
+      Logger.error(`[UserController] Admin user "${req.user.username}" attempted to unlink root user from OpenID`)
+      return res.sendStatus(403)
+    }
+
     Logger.debug(`[UserController] Unlinking user "${req.reqUser.username}" from OpenID with sub "${req.reqUser.authOpenIDSub}"`)
 
     if (!req.reqUser.authOpenIDSub) {
