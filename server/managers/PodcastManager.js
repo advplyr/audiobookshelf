@@ -9,6 +9,7 @@ const fs = require('../libs/fsExtra')
 const { getPodcastFeed } = require('../utils/podcastUtils')
 const { removeFile, downloadFile, sanitizeFilename, filePathToPOSIX, getFileTimestampsWithIno } = require('../utils/fileUtils')
 const { levenshteinDistance } = require('../utils/index')
+const { ApiVersion } = require('../utils/constants')
 const opmlParser = require('../utils/parsers/parseOPML')
 const opmlGenerator = require('../utils/generators/opmlGenerator')
 const prober = require('../utils/prober')
@@ -206,7 +207,8 @@ class PodcastManager {
 
     const podcastEpisode = await Database.podcastEpisodeModel.createFromRssPodcastEpisode(this.currentDownload.rssPodcastEpisode, libraryItem.media.id, audioFile)
 
-    libraryItem.libraryFiles.push(libraryFile.toJSON())
+    const libraryFileJson = libraryFile.toJSON()
+    libraryItem.libraryFiles.push(libraryFileJson)
     // Re-calculating library item size because this wasnt being updated properly for podcasts in v2.20.0 and below
     let libraryItemSize = 0
     libraryItem.libraryFiles.forEach((lf) => {
@@ -219,6 +221,8 @@ class PodcastManager {
 
     libraryItem.media.podcastEpisodes.push(podcastEpisode)
 
+    /** @type {import('../models/PodcastEpisode')|null} */
+    let removedOldestEpisode = null
     if (this.currentDownload.isAutoDownload) {
       // Check setting maxEpisodesToKeep and remove episode if necessary
       const numEpisodesWithPubDate = libraryItem.media.podcastEpisodes.filter((ep) => !!ep.publishedAt).length
@@ -239,6 +243,7 @@ class PodcastManager {
 
           // Remove library file
           libraryItem.libraryFiles = libraryItem.libraryFiles.filter((lf) => lf.ino !== episodeToRemove.audioFile.ino)
+          removedOldestEpisode = episodeToRemove
         }
       }
     }
@@ -250,10 +255,36 @@ class PodcastManager {
       await libraryItem.media.save()
     }
 
-    SocketAuthority.libraryItemEmitter('item_updated', libraryItem)
+    // Legacy clients get the expanded item (all episodes and library files) in item_updated and episode_added.
+    // v3 clients get payloads whose size does not depend on the podcast's episode count:
+    // - item_updated: the minified item (item-level changes: numEpisodes, size, numFiles, updatedAt)
+    // - episode_added: the episode, its libraryId, and the episode's new library file
+    // - episodes_removed (v3 only): if the oldest episode was removed (maxEpisodesToKeep)
+    const libraryItemFilter = (user) => user.checkCanAccessLibraryItem(libraryItem)
+    const libraryItemExpanded = libraryItem.toOldJSONExpanded()
+    const libraryItemMinified = libraryItem.toOldJSONMinified()
+    SocketAuthority.versionedEmitter(
+      'item_updated',
+      {
+        [ApiVersion.Legacy]: libraryItemExpanded,
+        [ApiVersion.V3]: libraryItemMinified
+      },
+      libraryItemFilter
+    )
+
     const podcastEpisodeExpanded = podcastEpisode.toOldJSONExpanded(libraryItem.id)
-    podcastEpisodeExpanded.libraryItem = libraryItem.toOldJSONExpanded()
-    SocketAuthority.emitter('episode_added', podcastEpisodeExpanded)
+    SocketAuthority.versionedEmitter(
+      'episode_added',
+      {
+        [ApiVersion.Legacy]: { ...podcastEpisodeExpanded, libraryItem: libraryItemExpanded },
+        [ApiVersion.V3]: { ...podcastEpisodeExpanded, libraryId: libraryItem.libraryId, libraryFile: libraryFileJson }
+      },
+      libraryItemFilter
+    )
+
+    if (removedOldestEpisode) {
+      SocketAuthority.podcastEpisodesRemovedEmitter(libraryItem, [removedOldestEpisode])
+    }
 
     if (this.currentDownload.isAutoDownload) {
       // Notifications only for auto downloaded episodes
@@ -365,7 +396,8 @@ class PodcastManager {
     libraryItem.changed('updatedAt', true)
     await libraryItem.save()
 
-    SocketAuthority.libraryItemEmitter('item_updated', libraryItem)
+    // Only item-level fields changed (lastEpisodeCheck, autoDownloadEpisodes); new episodes arrive through episode_added
+    SocketAuthority.libraryItemEmitter('item_updated', libraryItem, { v3: 'minified' })
 
     return libraryItem.media.autoDownloadEpisodes
   }
@@ -433,7 +465,8 @@ class PodcastManager {
     libraryItem.changed('updatedAt', true)
     await libraryItem.save()
 
-    SocketAuthority.libraryItemEmitter('item_updated', libraryItem)
+    // Only item-level fields changed (lastEpisodeCheck, autoDownloadEpisodes); new episodes arrive through episode_added
+    SocketAuthority.libraryItemEmitter('item_updated', libraryItem, { v3: 'minified' })
 
     return newEpisodes || []
   }

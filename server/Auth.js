@@ -18,7 +18,8 @@ const { escapeRegExp } = require('./utils')
 class Auth {
   constructor() {
     const escapedRouterBasePath = escapeRegExp(global.RouterBasePath)
-    this.ignorePatterns = [new RegExp(`^(${escapedRouterBasePath}/api)?/items/[^/]+/cover$`), new RegExp(`^(${escapedRouterBasePath}/api)?/authors/[^/]+/image$`)]
+    // Matches both the legacy /api and the /v3/api prefixes
+    this.ignorePatterns = [new RegExp(`^(${escapedRouterBasePath}(/v3)?/api)?/items/[^/]+/cover$`), new RegExp(`^(${escapedRouterBasePath}(/v3)?/api)?/authors/[^/]+/image$`)]
 
     /** @type {import('express-rate-limit').RateLimitRequestHandler} */
     this.authRateLimiter = RateLimiterFactory.getAuthRateLimiter()

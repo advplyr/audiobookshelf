@@ -56,3 +56,13 @@ module.exports.AudioMimeType = {
   MPEG: 'audio/mpeg',
   MPG: 'audio/mpeg'
 }
+
+/**
+ * API versions, set on each request as `req.apiVersion` by the route prefix
+ * - Legacy: `/api` (mobile apps, third-party clients). Response shapes must not change.
+ * - V3: `/v3/api` (React web client). Responses may diverge from Legacy.
+ */
+module.exports.ApiVersion = {
+  Legacy: 2,
+  V3: 3
+}
