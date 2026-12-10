@@ -69,17 +69,29 @@ describe('SocketAuthority', function () {
       expect(libraryItem.toOldJSONMinified.called).to.be.false
     })
 
-    it('sends v3 clients the minified item and legacy clients the expanded item with v3Minified', function () {
+    it("sends v3 clients the minified item and legacy clients the expanded item with v3: 'minified'", function () {
       const libraryItem = makeLibraryItem('li1')
       const legacy = addClient('s1', undefined, ApiVersion.Legacy)
       const v3 = addClient('s2', undefined, ApiVersion.V3)
       const denied = addClient('s3', () => false, ApiVersion.V3)
 
-      SocketAuthority.libraryItemEmitter('item_updated', libraryItem, { v3Minified: true })
+      SocketAuthority.libraryItemEmitter('item_updated', libraryItem, { v3: 'minified' })
 
       expect(legacy.socket.emit.calledOnceWithExactly('item_updated', libraryItem.toOldJSONExpanded.firstCall.returnValue)).to.be.true
       expect(v3.socket.emit.calledOnceWithExactly('item_updated', libraryItem.toOldJSONMinified.firstCall.returnValue)).to.be.true
       expect(denied.socket.emit.called).to.be.false
+    })
+
+    it("sends only legacy clients the expanded item with v3: 'none'", function () {
+      const libraryItem = makeLibraryItem('li1')
+      const legacy = addClient('s1', undefined, ApiVersion.Legacy)
+      const v3 = addClient('s2', undefined, ApiVersion.V3)
+
+      SocketAuthority.libraryItemEmitter('item_updated', libraryItem, { v3: 'none' })
+
+      expect(legacy.socket.emit.calledOnceWithExactly('item_updated', libraryItem.toOldJSONExpanded.firstCall.returnValue)).to.be.true
+      expect(v3.socket.emit.called).to.be.false
+      expect(libraryItem.toOldJSONMinified.called).to.be.false
     })
 
     it('keeps the per-client access check', function () {
@@ -181,7 +193,7 @@ describe('SocketAuthority', function () {
   })
 
   describe('podcastEpisodesUpdatedEmitter', function () {
-    it('sends legacy clients the expanded item and v3 clients only the updated episodes', function () {
+    it('sends episodes_updated only to v3 clients that can access the item', function () {
       const libraryItem = makeLibraryItem('li1')
       const legacy = addClient('s1', undefined, ApiVersion.Legacy)
       const v3 = addClient('s2', undefined, ApiVersion.V3)
@@ -194,8 +206,7 @@ describe('SocketAuthority', function () {
       SocketAuthority.podcastEpisodesUpdatedEmitter(libraryItem, episodes)
 
       expect(denied.socket.emit.called).to.be.false
-      expect(legacy.socket.emit.calledOnce).to.be.true
-      expect(legacy.socket.emit.firstCall.args).to.deep.equal(['item_updated', { id: 'li1', expanded: true }])
+      expect(legacy.socket.emit.called).to.be.false
       expect(v3.socket.emit.calledOnce).to.be.true
       expect(v3.socket.emit.firstCall.args).to.deep.equal([
         'episodes_updated',
@@ -208,7 +219,7 @@ describe('SocketAuthority', function () {
           ]
         }
       ])
-      expect(libraryItem.toOldJSONMinified.called).to.be.false
+      expect(libraryItem.toOldJSONExpanded.called).to.be.false
     })
   })
 

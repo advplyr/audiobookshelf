@@ -114,9 +114,10 @@ class Scanner {
     }
 
     if (hasUpdated) {
+      let updatedEpisodes = []
       if (libraryItem.isPodcast && libraryItem.media.feedURL) {
         // Quick match all unmatched podcast episodes
-        await this.quickMatchPodcastEpisodes(libraryItem, options)
+        updatedEpisodes = await this.quickMatchPodcastEpisodes(libraryItem, options)
       }
 
       await libraryItem.media.save()
@@ -126,7 +127,11 @@ class Scanner {
 
       await libraryItem.saveMetadataFile()
 
-      SocketAuthority.libraryItemEmitter('item_updated', libraryItem)
+      // v3 clients get a minified podcast plus the matched episodes. Books stay expanded (minified books omit audio files and chapters)
+      SocketAuthority.libraryItemEmitter('item_updated', libraryItem, { v3: libraryItem.isPodcast ? 'minified' : 'expanded' })
+      if (updatedEpisodes.length) {
+        SocketAuthority.podcastEpisodesUpdatedEmitter(libraryItem, updatedEpisodes)
+      }
     }
 
     return {

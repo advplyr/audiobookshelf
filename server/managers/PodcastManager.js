@@ -396,7 +396,8 @@ class PodcastManager {
     libraryItem.changed('updatedAt', true)
     await libraryItem.save()
 
-    SocketAuthority.libraryItemEmitter('item_updated', libraryItem)
+    // Only item-level fields changed (lastEpisodeCheck, autoDownloadEpisodes); new episodes arrive through episode_added
+    SocketAuthority.libraryItemEmitter('item_updated', libraryItem, { v3: 'minified' })
 
     return libraryItem.media.autoDownloadEpisodes
   }
@@ -464,7 +465,8 @@ class PodcastManager {
     libraryItem.changed('updatedAt', true)
     await libraryItem.save()
 
-    SocketAuthority.libraryItemEmitter('item_updated', libraryItem)
+    // Only item-level fields changed (lastEpisodeCheck, autoDownloadEpisodes); new episodes arrive through episode_added
+    SocketAuthority.libraryItemEmitter('item_updated', libraryItem, { v3: 'minified' })
 
     return newEpisodes || []
   }

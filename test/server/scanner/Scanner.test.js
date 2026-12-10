@@ -5,6 +5,9 @@ const sinon = require('sinon')
 const Database = require('../../../server/Database')
 const Logger = require('../../../server/Logger')
 const Scanner = require('../../../server/scanner/Scanner')
+const SocketAuthority = require('../../../server/SocketAuthority')
+const BookFinder = require('../../../server/finders/BookFinder')
+const PodcastFinder = require('../../../server/finders/PodcastFinder')
 
 describe('Scanner.quickMatchBookBuildUpdatePayload', () => {
   /** @type {import('../../../server/models/Library')} */
@@ -116,5 +119,76 @@ describe('Scanner.quickMatchBookBuildUpdatePayload', () => {
 
     const links = await Database.bookAuthorModel.findAll({ where: { bookId: book.id, authorId: author.id } })
     expect(links).to.have.lengthOf(1)
+  })
+})
+
+describe('Scanner.quickMatchLibraryItem socket events', () => {
+  let itemEmitStub
+  let episodesEmitStub
+
+  function makeLibraryItem(mediaType) {
+    return {
+      id: 'li1',
+      isBook: mediaType === 'book',
+      isPodcast: mediaType === 'podcast',
+      changed: sinon.stub(),
+      save: sinon.stub().resolves(),
+      saveMetadataFile: sinon.stub().resolves(),
+      toOldJSONExpanded: () => ({ id: 'li1' }),
+      media: {
+        title: 'Title',
+        feedURL: mediaType === 'podcast' ? 'https://example.com/feed.xml' : undefined,
+        coverPath: '/cover.jpg',
+        set: sinon.stub(),
+        changed: () => ['title'],
+        save: sinon.stub().resolves()
+      }
+    }
+  }
+
+  beforeEach(() => {
+    sinon.stub(Logger, 'debug')
+    itemEmitStub = sinon.stub(SocketAuthority, 'libraryItemEmitter')
+    episodesEmitStub = sinon.stub(SocketAuthority, 'podcastEpisodesUpdatedEmitter')
+  })
+
+  afterEach(() => {
+    sinon.restore()
+  })
+
+  it('sends v3 clients a minified podcast plus episodes_updated for the matched episodes', async () => {
+    const libraryItem = makeLibraryItem('podcast')
+    const updatedEpisodes = [{ id: 'ep1' }]
+    sinon.stub(PodcastFinder, 'search').resolves([{}])
+    sinon.stub(Scanner, 'quickMatchPodcastBuildUpdatePayload').returns({ title: 'Matched' })
+    sinon.stub(Scanner, 'quickMatchPodcastEpisodes').resolves(updatedEpisodes)
+
+    await Scanner.quickMatchLibraryItem({}, libraryItem, { overrideCover: false, overrideDetails: true })
+
+    expect(itemEmitStub.calledOnceWith('item_updated', libraryItem, { v3: 'minified' })).to.be.true
+    expect(episodesEmitStub.calledOnceWith(libraryItem, updatedEpisodes)).to.be.true
+  })
+
+  it('does not send episodes_updated when no podcast episodes were matched', async () => {
+    const libraryItem = makeLibraryItem('podcast')
+    sinon.stub(PodcastFinder, 'search').resolves([{}])
+    sinon.stub(Scanner, 'quickMatchPodcastBuildUpdatePayload').returns({ title: 'Matched' })
+    sinon.stub(Scanner, 'quickMatchPodcastEpisodes').resolves([])
+
+    await Scanner.quickMatchLibraryItem({}, libraryItem, { overrideCover: false, overrideDetails: true })
+
+    expect(itemEmitStub.calledOnceWith('item_updated', libraryItem, { v3: 'minified' })).to.be.true
+    expect(episodesEmitStub.called).to.be.false
+  })
+
+  it('keeps sending v3 clients the expanded item for books', async () => {
+    const libraryItem = makeLibraryItem('book')
+    sinon.stub(BookFinder, 'search').resolves([{}])
+    sinon.stub(Scanner, 'quickMatchBookBuildUpdatePayload').resolves({ updatePayload: { title: 'Matched' } })
+
+    await Scanner.quickMatchLibraryItem({}, libraryItem, { overrideCover: false, overrideDetails: true })
+
+    expect(itemEmitStub.calledOnceWith('item_updated', libraryItem, { v3: 'expanded' })).to.be.true
+    expect(episodesEmitStub.called).to.be.false
   })
 })

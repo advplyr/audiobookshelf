@@ -499,6 +499,7 @@ describe('PodcastController batch episode endpoints', () => {
     it('returns 403 when user lacks access to a referenced podcast', async () => {
       user.permissions = { ...user.permissions, accessExplicitContent: false }
       const emitStub = sinon.stub(SocketAuthority, 'podcastEpisodesUpdatedEmitter')
+      const itemEmitStub = sinon.stub(SocketAuthority, 'libraryItemEmitter')
       const res = createFakeRes()
 
       await PodcastController.batchUpdateEpisodes(
@@ -514,6 +515,7 @@ describe('PodcastController batch episode endpoints', () => {
 
       expect(res.sendStatus.calledOnceWith(403)).to.be.true
       expect(emitStub.called).to.be.false
+      expect(itemEmitStub.called).to.be.false
       await episode1.reload()
       expect(episode1.title).to.equal('Ep 1')
     })
@@ -546,6 +548,7 @@ describe('PodcastController batch episode endpoints', () => {
 
     it('updates episodes across podcasts in a transaction, omits missing entries, and emits once per modified podcast', async () => {
       const emitStub = sinon.stub(SocketAuthority, 'podcastEpisodesUpdatedEmitter')
+      const itemEmitStub = sinon.stub(SocketAuthority, 'libraryItemEmitter')
       const res = createFakeRes()
 
       await PodcastController.batchUpdateEpisodes(
@@ -577,10 +580,15 @@ describe('PodcastController batch episode endpoints', () => {
         [podcastItem1.id, [episode1.id]],
         [podcastItem2.id, [episode3.id]]
       ])
+      expect(itemEmitStub.getCalls().map((c) => [c.args[0], c.args[1].id, c.args[2]])).to.deep.equal([
+        ['item_updated', podcastItem1.id, { v3: 'none' }],
+        ['item_updated', podcastItem2.id, { v3: 'none' }]
+      ])
     })
 
     it('returns updates: 0 and emits no socket events when payloads produce no changes', async () => {
       const emitStub = sinon.stub(SocketAuthority, 'podcastEpisodesUpdatedEmitter')
+      const itemEmitStub = sinon.stub(SocketAuthority, 'libraryItemEmitter')
       const res = createFakeRes()
 
       await PodcastController.batchUpdateEpisodes(
@@ -593,10 +601,12 @@ describe('PodcastController batch episode endpoints', () => {
 
       expect(res.json.calledOnceWith({ success: true, updates: 0 })).to.be.true
       expect(emitStub.called).to.be.false
+      expect(itemEmitStub.called).to.be.false
     })
 
     it('rolls back transaction and returns 500 when saving an episode fails mid-batch', async () => {
       const emitStub = sinon.stub(SocketAuthority, 'podcastEpisodesUpdatedEmitter')
+      const itemEmitStub = sinon.stub(SocketAuthority, 'libraryItemEmitter')
       const originalSave = Database.podcastEpisodeModel.prototype.save
       let saveCalls = 0
       sinon.stub(Database.podcastEpisodeModel.prototype, 'save').callsFake(function (...args) {
@@ -620,6 +630,7 @@ describe('PodcastController batch episode endpoints', () => {
       expect(res.status.calledOnceWith(500)).to.be.true
       expect(res.send.calledOnceWith('Failed to update episodes')).to.be.true
       expect(emitStub.called).to.be.false
+      expect(itemEmitStub.called).to.be.false
 
       await episode1.reload()
       expect(episode1.title).to.equal('Ep 1')
@@ -756,8 +767,8 @@ describe('PodcastController batch episode endpoints', () => {
 
       expect(emitStub.callCount).to.equal(2)
       expect(emitStub.getCalls().map((c) => [c.args[0], c.args[1].id, c.args[2]])).to.deep.equal([
-        ['item_updated', podcastItem1.id, { v3Minified: true }],
-        ['item_updated', podcastItem2.id, { v3Minified: true }]
+        ['item_updated', podcastItem1.id, { v3: 'minified' }],
+        ['item_updated', podcastItem2.id, { v3: 'minified' }]
       ])
       expect(removedEmitStub.getCalls().map((c) => [c.args[0].id, c.args[1].map((ep) => ep.id)])).to.deep.equal([
         [podcastItem1.id, [episode1.id]],
@@ -841,7 +852,7 @@ describe('PodcastController batch episode endpoints', () => {
       expect(await Database.podcastEpisodeModel.findByPk(episode1.id)).to.be.null
       expect(libraryItem.libraryFiles.map((f) => f.ino)).to.deep.equal(['102'])
 
-      expect(emitStub.calledOnceWith('item_updated', libraryItem, { v3Minified: true })).to.be.true
+      expect(emitStub.calledOnceWith('item_updated', libraryItem, { v3: 'minified' })).to.be.true
       expect(removedEmitStub.calledOnce).to.be.true
       expect(removedEmitStub.firstCall.args[0]).to.equal(libraryItem)
       expect(removedEmitStub.firstCall.args[1].map((ep) => ep.id)).to.deep.equal([episode1.id])
@@ -852,6 +863,7 @@ describe('PodcastController batch episode endpoints', () => {
     it('saves the episode and emits episodes updated for it', async () => {
       const libraryItem = await Database.libraryItemModel.getExpandedById(podcastItem1.id)
       const emitStub = sinon.stub(SocketAuthority, 'podcastEpisodesUpdatedEmitter')
+      const itemEmitStub = sinon.stub(SocketAuthority, 'libraryItemEmitter')
 
       const res = createFakeRes()
       await PodcastController.updateEpisode({ user, params: { episodeId: episode1.id }, body: { title: 'Ep 1 Renamed' }, libraryItem }, res)
@@ -862,17 +874,20 @@ describe('PodcastController batch episode endpoints', () => {
       expect(emitStub.calledOnce).to.be.true
       expect(emitStub.firstCall.args[0]).to.equal(libraryItem)
       expect(emitStub.firstCall.args[1].map((ep) => ep.id)).to.deep.equal([episode1.id])
+      expect(itemEmitStub.calledOnceWith('item_updated', libraryItem, { v3: 'none' })).to.be.true
     })
 
     it('emits nothing when the payload produces no changes', async () => {
       const libraryItem = await Database.libraryItemModel.getExpandedById(podcastItem1.id)
       const emitStub = sinon.stub(SocketAuthority, 'podcastEpisodesUpdatedEmitter')
+      const itemEmitStub = sinon.stub(SocketAuthority, 'libraryItemEmitter')
 
       const res = createFakeRes()
       await PodcastController.updateEpisode({ user, params: { episodeId: episode1.id }, body: { title: 'Ep 1' }, libraryItem }, res)
 
       expect(res.json.calledOnce).to.be.true
       expect(emitStub.called).to.be.false
+      expect(itemEmitStub.called).to.be.false
     })
   })
 
@@ -882,23 +897,27 @@ describe('PodcastController batch episode endpoints', () => {
       const updatedEpisodes = [{ id: episode1.id }, { id: episode2.id }]
       const matchStub = sinon.stub(Scanner, 'quickMatchPodcastEpisodes').resolves(updatedEpisodes)
       const emitStub = sinon.stub(SocketAuthority, 'podcastEpisodesUpdatedEmitter')
+      const itemEmitStub = sinon.stub(SocketAuthority, 'libraryItemEmitter')
 
       const res = createFakeRes()
       await PodcastController.quickMatchEpisodes({ user: { isAdminOrUp: true }, query: { override: '1' }, libraryItem }, res)
 
       expect(matchStub.calledOnceWith(libraryItem, { overrideDetails: true })).to.be.true
       expect(emitStub.calledOnceWith(libraryItem, updatedEpisodes)).to.be.true
+      expect(itemEmitStub.calledOnceWith('item_updated', libraryItem, { v3: 'none' })).to.be.true
       expect(res.json.calledOnceWith({ numEpisodesUpdated: 2 })).to.be.true
     })
 
     it('emits nothing when no episodes were matched', async () => {
       sinon.stub(Scanner, 'quickMatchPodcastEpisodes').resolves([])
       const emitStub = sinon.stub(SocketAuthority, 'podcastEpisodesUpdatedEmitter')
+      const itemEmitStub = sinon.stub(SocketAuthority, 'libraryItemEmitter')
 
       const res = createFakeRes()
       await PodcastController.quickMatchEpisodes({ user: { isAdminOrUp: true }, query: {}, libraryItem: { id: podcastItem1.id } }, res)
 
       expect(emitStub.called).to.be.false
+      expect(itemEmitStub.called).to.be.false
       expect(res.json.calledOnceWith({ numEpisodesUpdated: 0 })).to.be.true
     })
   })

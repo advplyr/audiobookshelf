@@ -127,18 +127,22 @@ class SocketAuthority {
    * @param {string} evt
    * @param {import('./models/LibraryItem')} libraryItem
    * @param {Object} [options]
-   * @param {boolean} [options.v3Minified] send v3 clients toOldJSONMinified() instead. Use when v3 clients get the
-   *   episode-level changes in separate events (e.g. episodes_removed), so the payload does not grow with the episode count
+   * @param {'expanded'|'minified'|'none'} [options.v3] what v3 clients get (legacy clients always get toOldJSONExpanded()):
+   *   - `expanded` (default): toOldJSONExpanded()
+   *   - `minified`: toOldJSONMinified(), when episode-level changes go out in separate events (e.g. episodes_removed),
+   *     so the payload does not grow with the episode count
+   *   - `none`: nothing, when the item itself did not change (e.g. only episodes were updated)
    */
-  libraryItemEmitter(evt, libraryItem, { v3Minified = false } = {}) {
+  libraryItemEmitter(evt, libraryItem, { v3 = 'expanded' } = {}) {
     // Serialize once for all clients
     const libraryItemJson = libraryItem.toOldJSONExpanded()
     const filter = (user) => user.checkCanAccessLibraryItem(libraryItem)
-    if (!v3Minified) {
+    if (v3 === 'expanded') {
       this.emitter(evt, libraryItemJson, filter)
       return
     }
-    this.versionedEmitter(evt, { [ApiVersion.Legacy]: libraryItemJson, [ApiVersion.V3]: libraryItem.toOldJSONMinified() }, filter)
+    const v3Json = v3 === 'minified' ? libraryItem.toOldJSONMinified() : null
+    this.versionedEmitter(evt, { [ApiVersion.Legacy]: libraryItemJson, [ApiVersion.V3]: v3Json }, filter)
   }
 
   /**
@@ -158,22 +162,19 @@ class SocketAuthority {
   }
 
   /**
-   * Emits updates to episodes of a podcast library item.
-   * Legacy clients get the expanded item in `item_updated`.
-   * v3 clients get only the updated episodes in `episodes_updated` and no `item_updated`, since the item itself did not change.
+   * Emits the v3-only `episodes_updated` event for updated episodes of a podcast library item.
+   * Legacy clients get updates through the expanded `item_updated`.
    *
    * @param {import('./models/LibraryItem')} libraryItem
    * @param {import('./models/PodcastEpisode')[]} episodes updated episodes
    */
   podcastEpisodesUpdatedEmitter(libraryItem, episodes) {
-    const filter = (user) => user.checkCanAccessLibraryItem(libraryItem)
-    this.versionedEmitter('item_updated', { [ApiVersion.Legacy]: libraryItem.toOldJSONExpanded(), [ApiVersion.V3]: null }, filter)
     const payload = {
       libraryItemId: libraryItem.id,
       libraryId: libraryItem.libraryId,
       episodes: episodes.map((episode) => episode.toOldJSONExpanded(libraryItem.id))
     }
-    this.versionedEmitter('episodes_updated', { [ApiVersion.Legacy]: null, [ApiVersion.V3]: payload }, filter)
+    this.versionedEmitter('episodes_updated', { [ApiVersion.Legacy]: null, [ApiVersion.V3]: payload }, (user) => user.checkCanAccessLibraryItem(libraryItem))
   }
 
   /**

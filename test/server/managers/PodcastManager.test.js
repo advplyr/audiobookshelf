@@ -151,4 +151,42 @@ describe('PodcastManager', function () {
       expect(legacyPayloads).to.not.have.property('episodes_removed')
     })
   })
+  describe('episode checks', function () {
+    let podcastManager
+    let libraryItem
+    let emitStub
+
+    beforeEach(function () {
+      libraryItem = {
+        id: 'li1',
+        changed: sinon.stub(),
+        save: sinon.stub().resolves(),
+        media: {
+          title: 'Podcast',
+          autoDownloadEpisodes: true,
+          getLatestEpisodePublishedAt: () => 0,
+          save: sinon.stub().resolves()
+        }
+      }
+      emitStub = sinon.stub(SocketAuthority, 'libraryItemEmitter')
+      podcastManager = new PodcastManager()
+      sinon.stub(podcastManager, 'checkPodcastForNewEpisodes').resolves([])
+    })
+
+    afterEach(function () {
+      sinon.restore()
+    })
+
+    it('runEpisodeCheck sends v3 clients the minified item', async function () {
+      await podcastManager.runEpisodeCheck(libraryItem)
+
+      expect(emitStub.calledOnceWith('item_updated', libraryItem, { v3: 'minified' })).to.be.true
+    })
+
+    it('checkAndDownloadNewEpisodes sends v3 clients the minified item', async function () {
+      await podcastManager.checkAndDownloadNewEpisodes(libraryItem, 3)
+
+      expect(emitStub.calledOnceWith('item_updated', libraryItem, { v3: 'minified' })).to.be.true
+    })
+  })
 })

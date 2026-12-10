@@ -646,6 +646,7 @@ class PodcastController {
     const overrideDetails = req.query.override === '1'
     const updatedEpisodes = await Scanner.quickMatchPodcastEpisodes(req.libraryItem, { overrideDetails })
     if (updatedEpisodes.length) {
+      SocketAuthority.libraryItemEmitter('item_updated', req.libraryItem, { v3: 'none' })
       SocketAuthority.podcastEpisodesUpdatedEmitter(req.libraryItem, updatedEpisodes)
     }
 
@@ -742,6 +743,7 @@ class PodcastController {
 
       for (const [libraryItem, updatedEpisodes] of updatedEpisodesByLibraryItem) {
         Logger.info(`[PodcastController] Batch updated episodes for podcast "${libraryItem.media.title}"`)
+        SocketAuthority.libraryItemEmitter('item_updated', libraryItem, { v3: 'none' })
         SocketAuthority.podcastEpisodesUpdatedEmitter(libraryItem, updatedEpisodes)
       }
 
@@ -813,7 +815,7 @@ class PodcastController {
       for (const [libraryItem, episodesToRemove] of matchedByLibraryItem) {
         Logger.info(`[PodcastController] Batch deleted ${episodesToRemove.length} episode(s) from podcast "${libraryItem.media.title}"`)
         // v3 clients get the minified item and the removed episodes in episodes_removed
-        SocketAuthority.libraryItemEmitter('item_updated', libraryItem, { v3Minified: true })
+        SocketAuthority.libraryItemEmitter('item_updated', libraryItem, { v3: 'minified' })
         SocketAuthority.podcastEpisodesRemovedEmitter(libraryItem, episodesToRemove)
       }
 
@@ -898,6 +900,7 @@ class PodcastController {
         Logger.info(`[PodcastController] Updated episode "${episode.title}" keys`, episode.changed())
         await episode.save()
 
+        SocketAuthority.libraryItemEmitter('item_updated', req.libraryItem, { v3: 'none' })
         SocketAuthority.podcastEpisodesUpdatedEmitter(req.libraryItem, [episode])
       } else {
         Logger.info(`[PodcastController] No changes to episode "${episode.title}"`)
@@ -985,7 +988,7 @@ class PodcastController {
     await req.libraryItem.media.save()
 
     // v3 clients get the minified item and the removed episode in episodes_removed
-    SocketAuthority.libraryItemEmitter('item_updated', req.libraryItem, { v3Minified: true })
+    SocketAuthority.libraryItemEmitter('item_updated', req.libraryItem, { v3: 'minified' })
     SocketAuthority.podcastEpisodesRemovedEmitter(req.libraryItem, [episode])
     res.json(req.libraryItem.toOldJSON())
   }
