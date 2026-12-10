@@ -262,7 +262,8 @@ class SocketAuthority {
 
   /**
    * When setting up a socket connection the user needs to be associated with a socket id
-   * for this the client will send a 'auth' event that includes the users API token
+   * for this the client will send a 'auth' event that includes the users API token,
+   * an API key, or a short-lived socket ticket (see TokenManager.generateSocketTicket)
    *
    * Sends event 'init' to the socket. For admins this contains an array of users online.
    * For failed authentication it sends event 'auth_failed' with a message
@@ -303,6 +304,18 @@ class SocketAuthority {
       if (!user) {
         Logger.error('Cannot validate socket - user not found for API key')
         return socket.emit('auth_failed', { message: 'Invalid API key' })
+      }
+    } else if (TokenManager.isSocketTicketPayload(token_data)) {
+      // Socket ticket from POST /api/me/socket-ticket (web client keeps its access token in an httpOnly cookie)
+      if (token_data.exp < Date.now() / 1000) {
+        Logger.error('Cannot validate socket - ticket expired')
+        return socket.emit('auth_failed', { message: 'Token expired' })
+      }
+
+      user = await Database.userModel.getUserById(token_data.userId)
+      if (!user) {
+        Logger.error('Cannot validate socket - invalid ticket')
+        return socket.emit('auth_failed', { message: 'Invalid token' })
       }
     } else {
       // JWT based authentication
