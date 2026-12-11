@@ -5,6 +5,7 @@ const Database = require('../Database')
 const PERSONALIZED_URL_PATTERN = /^\/libraries\/[^/]+\/personalized/
 const RECENT_EPISODES_URL_PATTERN = /^\/libraries\/[^/]+\/recent-episodes/
 const ME_URL_PATTERN = /^\/me(\/|\?|$)/
+const EPISODE_DOWNLOADS_URL_PATTERN = /^\/libraries\/[^/]+\/episode-downloads/
 
 class ApiCacheManager {
   defaultCacheOptions = { max: 1000, maxSize: 10 * 1000 * 1000, sizeCalculation: (item) => item.body.length + JSON.stringify(item.headers).length }
@@ -109,6 +110,10 @@ class ApiCacheManager {
     return (req, res, next) => {
       if (req.query.sort === 'random') {
         Logger.debug(`[ApiCacheManager] Skipping cache for random sort`)
+        return next()
+      }
+      if (EPISODE_DOWNLOADS_URL_PATTERN.test(req.url)) {
+        Logger.debug(`[ApiCacheManager] Skipping cache for episode download queue`)
         return next()
       }
 

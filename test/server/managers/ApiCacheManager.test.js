@@ -94,6 +94,22 @@ describe('ApiCacheManager', () => {
       expect(res.originalSend.calledOnce).to.be.true
       expect(res.originalSend.calledWith(body)).to.be.true
     })
+
+    it('should not use the cache for the episode download queue', () => {
+      // Arrange
+      req.url = '/libraries/id/episode-downloads'
+      manager = new ApiCacheManager(cache)
+
+      // Act
+      manager.middleware(req, res, next)
+      res.send('download queue')
+
+      // Assert
+      expect(cache.get.called).to.be.false
+      expect(cache.set.called).to.be.false
+      expect(res.originalSend).to.be.undefined
+      expect(next.calledOnce).to.be.true
+    })
   })
 
   describe('clear on mediaProgress', () => {
