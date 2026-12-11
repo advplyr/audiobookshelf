@@ -25,6 +25,7 @@ const PATCHABLE_SETTINGS_KEYS = new Set([
   'timeFormat',
   'language',
   'chromecastEnabled',
+  'listeningActivityVisibleTo',
   'sortingIgnorePrefix'
 ])
 
@@ -75,6 +76,7 @@ class ServerSettings {
 
     // Misc Flags
     this.chromecastEnabled = false
+    this.listeningActivityVisibleTo = 'admins'
     this.dateFormat = 'MM/dd/yyyy'
     this.timeFormat = 'HH:mm'
     this.language = 'en-us'
@@ -143,6 +145,7 @@ class ServerSettings {
     this.sortingIgnorePrefix = !!settings.sortingIgnorePrefix
     this.sortingPrefixes = settings.sortingPrefixes || ['the']
     this.chromecastEnabled = !!settings.chromecastEnabled
+    this.listeningActivityVisibleTo = settings.listeningActivityVisibleTo === 'allUsers' ? 'allUsers' : 'admins'
     this.dateFormat = settings.dateFormat || 'MM/dd/yyyy'
     this.timeFormat = settings.timeFormat || 'HH:mm'
     this.language = settings.language || 'en-us'
@@ -255,6 +258,7 @@ class ServerSettings {
       sortingIgnorePrefix: this.sortingIgnorePrefix,
       sortingPrefixes: [...this.sortingPrefixes],
       chromecastEnabled: this.chromecastEnabled,
+      listeningActivityVisibleTo: this.listeningActivityVisibleTo,
       dateFormat: this.dateFormat,
       timeFormat: this.timeFormat,
       language: this.language,
@@ -366,6 +370,7 @@ class ServerSettings {
     let hasUpdates = false
     for (const key in payload) {
       if (!PATCHABLE_SETTINGS_KEYS.has(key)) continue
+      if (key === 'listeningActivityVisibleTo' && !['admins', 'allUsers'].includes(payload[key])) continue
 
       if (this[key] !== payload[key]) {
         if (key === 'logLevel') {
