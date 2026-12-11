@@ -688,7 +688,8 @@ class LibraryItem extends Model {
         asin: mediaExpanded.asin,
         language: mediaExpanded.language,
         explicit: !!mediaExpanded.explicit,
-        podcastType: mediaExpanded.podcastType
+        podcastType: mediaExpanded.podcastType,
+        episodes: this.sequelize.models.podcastEpisode.toMetadataFileEpisodes(mediaExpanded.podcastEpisodes || (await mediaExpanded.getPodcastEpisodes()))
       }
     }
 
