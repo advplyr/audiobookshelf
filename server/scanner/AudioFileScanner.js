@@ -6,6 +6,7 @@ const { parseOverdriveMediaMarkersAsChapters } = require('../utils/parsers/parse
 const parseNameString = require('../utils/parsers/parseNameString')
 const parseSeriesString = require('../utils/parsers/parseSeriesString')
 const htmlSanitizer = require('../utils/htmlSanitizer')
+const mediaFolderStructure = require('../utils/mediaFolderStructure')
 const LibraryItem = require('../models/LibraryItem')
 const AudioFile = require('../objects/files/AudioFile')
 
@@ -48,9 +49,11 @@ class AudioFileScanner {
    * Order audio files by track/disc number
    * @param {string} libraryItemRelPath
    * @param {import('../models/Book').AudioFileObject[]} audioFiles
+   * @param {Object} [options]
+   * @param {boolean} [options.preferPartFolderDiscs] book uses mediaFolderStructure.json "partFolderPatterns"
    * @returns {import('../models/Book').AudioFileObject[]}
    */
-  runSmartTrackOrder(libraryItemRelPath, audioFiles) {
+  runSmartTrackOrder(libraryItemRelPath, audioFiles, options = {}) {
     if (!audioFiles.length) return []
 
     let discsFromFilename = []
@@ -70,7 +73,13 @@ class AudioFileScanner {
     tracksFromMeta.sort((a, b) => a - b)
 
     let discKey = null
-    if (discsFromMeta.length === audioFiles.length && this.isSequential(discsFromMeta)) {
+    const distinctCount = (nums) => new Set(nums).size
+    if (options.preferPartFolderDiscs && discsFromFilename.length === audioFiles.length && this.isSequential(discsFromFilename) && distinctCount(discsFromFilename) > 1 && distinctCount(discsFromMeta) <= 1) {
+      // mediaFolderStructure.json part folders (e.g. "Part 1".."Part 5") give the discs while the meta tags have the same disc (e.g. all "1") on every file.
+      // Deliberately strict: part folder discs win only when they cover every file, are sequential and differ, and the
+      // tags carry no disc information (one value or none). A book whose tags really say disc 1..5 keeps using the tags.
+      discKey = 'discNumFromFilename'
+    } else if (discsFromMeta.length === audioFiles.length && this.isSequential(discsFromMeta)) {
       discKey = 'discNumFromMeta'
     } else if (discsFromFilename.length === audioFiles.length && this.isSequential(discsFromFilename)) {
       discKey = 'discNumFromFilename'
@@ -137,6 +146,15 @@ class AudioFileScanner {
     if (pathdir && /^(cd|dis[ck])\s*\d{1,3}$/i.test(pathdir)) {
       const discFromFolder = Number(pathdir.replace(/^(cd|dis[ck])\s*/i, ''))
       if (!isNaN(discFromFolder) && discFromFolder !== null) discNumber = discFromFolder
+    } else if (mediaMetadataFromScan.partFolderPatterns?.length) {
+      // Part folder from mediaFolderStructure.json "partFolderPatterns" e.g. /Book Title/Part 2/audiofile.mp3
+      const relPathParts = (audioLibraryFile.metadata.relPath || '').split('/')
+      // Only a folder directly inside the book (Book/Part 2/file.mp3). Deeper folders are left alone so a stray
+      // subfolder name can't scramble the track order
+      if (relPathParts.length === 2) {
+        const partFromFolder = mediaFolderStructure.getPartNumber(relPathParts[0], mediaMetadataFromScan.partFolderPatterns)
+        if (partFromFolder !== null && !isNaN(partFromFolder)) discNumber = partFromFolder
+      }
     }
 
     const numbersinpath = partbasename.match(/\d{1,4}/g)
