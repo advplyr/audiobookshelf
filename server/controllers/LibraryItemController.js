@@ -853,6 +853,10 @@ class LibraryItemController {
 
   /**
    * POST: /api/items/:id/scan
+   * ?force=1 re-probes audio files even if none look modified by mtime/size/ino - use
+   * this to recover from stale cached metadata (e.g. incorrect chapters) on a book
+   * whose file hasn't changed since an earlier, bad scan, without needing to remove
+   * and re-add the item (which would also reset listening progress). Books only.
    *
    * @param {LibraryItemControllerRequest} req
    * @param {Response} res
@@ -868,7 +872,8 @@ class LibraryItemController {
       return res.sendStatus(500)
     }
 
-    const result = await LibraryItemScanner.scanLibraryItem(req.libraryItem.id)
+    const forceRescan = req.query.force == 1
+    const result = await LibraryItemScanner.scanLibraryItem(req.libraryItem.id, null, forceRescan)
     await Database.resetLibraryIssuesFilterData(req.libraryItem.libraryId)
     res.json({
       result: Object.keys(ScanResult).find((key) => ScanResult[key] == result)
