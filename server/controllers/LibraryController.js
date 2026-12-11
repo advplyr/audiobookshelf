@@ -730,6 +730,7 @@ class LibraryController {
     if (Database.libraryFilterData[req.library.id]) {
       Database.libraryFilterData[req.library.id].numIssues = 0
     }
+    SocketAuthority.emitter('library_issues_updated', { libraryId: req.library.id, issues: 0 })
 
     res.sendStatus(200)
   }
