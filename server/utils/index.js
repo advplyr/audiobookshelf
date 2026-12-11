@@ -42,6 +42,31 @@ const levenshteinSimilarity = (str1, str2, caseSensitive = false) => {
 }
 module.exports.levenshteinSimilarity = levenshteinSimilarity
 
+/**
+ * Deduplicate strings case-insensitively. The position of the first occurrence is kept,
+ * while the casing of the last occurrence is used.
+ *
+ * @param {string[]} strings
+ * @returns {string[]}
+ */
+module.exports.dedupeStringsCaseInsensitive = (strings) => {
+  if (!Array.isArray(strings)) return []
+
+  const deduped = []
+  const indexByLowercase = new Map()
+  for (const value of strings) {
+    const lowercaseValue = value.toLowerCase()
+    const existingIndex = indexByLowercase.get(lowercaseValue)
+    if (existingIndex === undefined) {
+      indexByLowercase.set(lowercaseValue, deduped.length)
+      deduped.push(value)
+    } else {
+      deduped[existingIndex] = value
+    }
+  }
+  return deduped
+}
+
 module.exports.isObject = (val) => {
   return val !== null && typeof val === 'object'
 }

@@ -68,4 +68,34 @@ describe('Book author and series updates', () => {
     const links = await Database.bookAuthorModel.findAll({ where: { bookId: book.id, authorId: author.id } })
     expect(links).to.have.lengthOf(1)
   })
+
+  it('deduplicates case-only tag variants using the newest casing', async () => {
+    const hasUpdates = await book.updateFromRequest({ tags: ['Space opera', 'Space Opera'] })
+
+    expect(hasUpdates).to.be.true
+    expect(book.tags).to.deep.equal(['Space Opera'])
+    const reloadedBook = await Database.bookModel.findByPk(book.id)
+    expect(reloadedBook.tags).to.deep.equal(['Space Opera'])
+  })
+
+  it('deduplicates case-only genre variants using the newest casing', async () => {
+    const hasUpdates = await book.updateFromRequest({ metadata: { genres: ['Science Fiction', 'Science fiction'] } })
+
+    expect(hasUpdates).to.be.true
+    expect(book.genres).to.deep.equal(['Science fiction'])
+    const reloadedBook = await Database.bookModel.findByPk(book.id)
+    expect(reloadedBook.genres).to.deep.equal(['Science fiction'])
+  })
+
+  it('updates case-only tag casing without keeping both variants', async () => {
+    book.tags = ['Space opera']
+    await book.save()
+
+    const hasUpdates = await book.updateFromRequest({ tags: ['Space Opera'] })
+
+    expect(hasUpdates).to.be.true
+    expect(book.tags).to.deep.equal(['Space Opera'])
+    const reloadedBook = await Database.bookModel.findByPk(book.id)
+    expect(reloadedBook.tags).to.deep.equal(['Space Opera'])
+  })
 })

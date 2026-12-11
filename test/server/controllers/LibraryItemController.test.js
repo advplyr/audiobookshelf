@@ -202,6 +202,59 @@ describe('LibraryItemController', () => {
     })
   })
 
+  describe('updateMedia tag and genre normalization', () => {
+    let libraryItemId
+    let bookId
+
+    beforeEach(async () => {
+      const library = await Database.libraryModel.create({ name: 'Test Library', mediaType: 'book' })
+      const libraryFolder = await Database.libraryFolderModel.create({ path: '/test', libraryId: library.id })
+      const book = await Database.bookModel.create({ title: 'Test Book', audioFiles: [], tags: ['Space opera'], narrators: [], genres: ['Science fiction'], chapters: [] })
+      const libraryItem = await Database.libraryItemModel.create({ libraryFiles: [], mediaId: book.id, mediaType: 'book', libraryId: library.id, libraryFolderId: libraryFolder.id })
+      libraryItemId = libraryItem.id
+      bookId = book.id
+    })
+
+    const runUpdateMedia = async (body) => {
+      const libraryItem = await Database.libraryItemModel.getExpandedById(libraryItemId)
+      libraryItem.saveMetadataFile = sinon.stub()
+      const fakeReq = {
+        query: {},
+        body,
+        libraryItem
+      }
+      const fakeRes = {
+        json: sinon.spy()
+      }
+      await LibraryItemController.updateMedia.bind(apiRouter)(fakeReq, fakeRes)
+      return fakeRes
+    }
+
+    it('updates case-only tag casing without keeping both variants', async () => {
+      const fakeRes = await runUpdateMedia({ tags: ['Space Opera'] })
+
+      expect(fakeRes.json.calledOnce).to.be.true
+      expect(fakeRes.json.firstCall.args[0].updated).to.be.true
+      const updatedBook = await Database.bookModel.findByPk(bookId)
+      expect(updatedBook.tags).to.deep.equal(['Space Opera'])
+    })
+
+    it('deduplicates case-only tag and genre variants in update payloads', async () => {
+      const fakeRes = await runUpdateMedia({
+        tags: ['Space opera', 'Space Opera'],
+        metadata: {
+          genres: ['Science fiction', 'Science Fiction']
+        }
+      })
+
+      expect(fakeRes.json.calledOnce).to.be.true
+      expect(fakeRes.json.firstCall.args[0].updated).to.be.true
+      const updatedBook = await Database.bookModel.findByPk(bookId)
+      expect(updatedBook.tags).to.deep.equal(['Space Opera'])
+      expect(updatedBook.genres).to.deep.equal(['Science Fiction'])
+    })
+  })
+
   describe('batch item access control', () => {
     let lib1Id
     let itemLib1Id
