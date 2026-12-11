@@ -146,6 +146,9 @@ class LogManager {
     // Check log rolls to next day
     if (this.currentDailyLog.id !== DailyLog.getCurrentDateString()) {
       this.currentDailyLog = new DailyLog(this.DailyLogPath)
+      if (!this.dailyLogFiles.includes(this.currentDailyLog.filename)) {
+        this.dailyLogFiles.push(this.currentDailyLog.filename)
+      }
       if (this.dailyLogFiles.length > this.loggerDailyLogsToKeep) {
         // Remove oldest log
         this.removeLogFile(this.dailyLogFiles[0])
