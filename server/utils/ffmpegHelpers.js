@@ -308,6 +308,16 @@ async function addCoverAndMetadataToFile(audioFilePath, coverFilePath, metadataF
   const audioFileBaseName = Path.basename(audioFilePath, audioFileExt)
   const tempFilePath = filePathToPOSIX(Path.join(audioFileDir, `${audioFileBaseName}.tmp${audioFileExt}`))
 
+  // The Nero chapter atom (chpl) holds at most 255 chapters and players such as VLC prefer it over the
+  // QuickTime chapter track, so drop it when there are more chapters than it can hold.
+  let disableChpl = false
+  if (isMp4 && metadataFilePath) {
+    const ffmetadataContent = await fs.readFile(metadataFilePath, 'utf8').catch(() => '')
+    // Chapters are always preceded by a blank line, which an escaped "[CHAPTER]" line inside a value never is
+    const chapterCount = (ffmetadataContent.match(/(?<=\n\n)\[CHAPTER\]$/gm) || []).length
+    disableChpl = chapterCount > 255
+  }
+
   return new Promise((resolve, reject) => {
     ffmpeg.input(audioFilePath).input(metadataFilePath).outputOptions([
       '-map 0:a', // map audio stream from input file
@@ -325,6 +335,7 @@ async function addCoverAndMetadataToFile(audioFilePath, coverFilePath, metadataF
       ffmpeg.outputOptions([
         '-f mp4' // force output format to mp4
       ])
+      if (disableChpl) ffmpeg.outputOptions(['-movflags disable_chpl'])
     } else if (isMp3) {
       ffmpeg.outputOptions([
         '-id3v2_version 3' // set ID3v2 version to 3

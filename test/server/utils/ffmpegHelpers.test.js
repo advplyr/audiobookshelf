@@ -1,10 +1,12 @@
 const { expect } = require('chai')
 const sinon = require('sinon')
+const os = require('os')
+const Path = require('path')
 const fileUtils = require('../../../server/utils/fileUtils')
 const fs = require('../../../server/libs/fsExtra')
 const EventEmitter = require('events')
 
-const { generateFFMetadata, addCoverAndMetadataToFile } = require('../../../server/utils/ffmpegHelpers')
+const { generateFFMetadata, writeFFMetadataFile, addCoverAndMetadataToFile } = require('../../../server/utils/ffmpegHelpers')
 
 global.isWin = process.platform === 'win32'
 
@@ -123,6 +125,7 @@ describe('addCoverAndMetadataToFile', () => {
     expect(ffmpegStub.outputOptions.getCall(0).args[0]).to.deep.equal(['-map 0:a', '-map_metadata 1', '-map_metadata 0', '-map_chapters 1', '-c copy'])
     expect(ffmpegStub.outputOptions.getCall(1).args[0]).to.deep.equal(['-metadata track=1'])
     expect(ffmpegStub.outputOptions.getCall(2).args[0]).to.deep.equal(['-id3v2_version 3'])
+      expect(ffmpegStub.outputOptions.getCalls().flatMap((c) => c.args[0])).to.not.include('-movflags disable_chpl')
     expect(ffmpegStub.outputOptions.getCall(3).args[0]).to.deep.equal(['-map 2:v', '-disposition:v:0 attached_pic', '-metadata:s:v', 'title=Cover', '-metadata:s:v', 'comment=Cover'])
 
     expect(ffmpegStub.output.calledOnce).to.be.true
@@ -156,6 +159,7 @@ describe('addCoverAndMetadataToFile', () => {
     expect(ffmpegStub.outputOptions.getCall(0).args[0]).to.deep.equal(['-map 0:a', '-map_metadata 1', '-map_metadata 0', '-map_chapters 1', '-c copy'])
     expect(ffmpegStub.outputOptions.getCall(1).args[0]).to.deep.equal(['-metadata track=1'])
     expect(ffmpegStub.outputOptions.getCall(2).args[0]).to.deep.equal(['-id3v2_version 3'])
+      expect(ffmpegStub.outputOptions.getCalls().flatMap((c) => c.args[0])).to.not.include('-movflags disable_chpl')
     expect(ffmpegStub.outputOptions.getCall(3).args[0]).to.deep.equal(['-map 0:v?'])
 
     expect(ffmpegStub.output.calledOnce).to.be.true
@@ -198,6 +202,7 @@ describe('addCoverAndMetadataToFile', () => {
     expect(ffmpegStub.outputOptions.getCall(0).args[0]).to.deep.equal(['-map 0:a', '-map_metadata 1', '-map_metadata 0', '-map_chapters 1', '-c copy'])
     expect(ffmpegStub.outputOptions.getCall(1).args[0]).to.deep.equal(['-metadata track=1'])
     expect(ffmpegStub.outputOptions.getCall(2).args[0]).to.deep.equal(['-id3v2_version 3'])
+      expect(ffmpegStub.outputOptions.getCalls().flatMap((c) => c.args[0])).to.not.include('-movflags disable_chpl')
     expect(ffmpegStub.outputOptions.getCall(3).args[0]).to.deep.equal(['-map 2:v', '-disposition:v:0 attached_pic', '-metadata:s:v', 'title=Cover', '-metadata:s:v', 'comment=Cover'])
 
     expect(ffmpegStub.output.calledOnce).to.be.true
@@ -245,5 +250,75 @@ describe('addCoverAndMetadataToFile', () => {
 
     // Restore the stub
     sinon.restore()
+  })
+
+  describe('MP4 Nero chapter atom (chpl) limit', () => {
+    let tempDir = null
+
+    beforeEach(async () => {
+      tempDir = await fs.mkdtemp(Path.join(os.tmpdir(), 'abs-ffmpeg-chapters-'))
+    })
+
+    afterEach(async () => {
+      sinon.restore()
+      if (tempDir) {
+        await fs.remove(tempDir)
+        tempDir = null
+      }
+    })
+
+    function buildChapters(count) {
+      return Array.from({ length: count }, (_, i) => ({
+        start: i * 10,
+        end: (i + 1) * 10,
+        title: `Chapter ${i + 1}`
+      }))
+    }
+
+    it('should not disable chpl when m4b has 255 chapters', async () => {
+      mimeType = 'audio/mp4'
+      audioFilePath = '/path/to/audio/file.m4b'
+      metadataFilePath = Path.join(tempDir, 'ffmetadata.txt')
+      await writeFFMetadataFile({ title: 'Book' }, buildChapters(255), metadataFilePath)
+
+      await addCoverAndMetadataToFile(audioFilePath, coverFilePath, metadataFilePath, track, mimeType, null, ffmpegStub, copyStub)
+
+      expect(ffmpegStub.outputOptions.getCall(2).args[0]).to.deep.equal(['-f mp4'])
+    })
+
+    it('should pass -movflags disable_chpl when m4b has more than 255 chapters', async () => {
+      mimeType = 'audio/mp4'
+      audioFilePath = '/path/to/audio/file.m4b'
+      metadataFilePath = Path.join(tempDir, 'ffmetadata.txt')
+      await writeFFMetadataFile({ title: 'Book' }, buildChapters(256), metadataFilePath)
+
+      await addCoverAndMetadataToFile(audioFilePath, coverFilePath, metadataFilePath, track, mimeType, null, ffmpegStub, copyStub)
+
+      expect(ffmpegStub.outputOptions.getCall(2).args[0]).to.deep.equal(['-f mp4'])
+      expect(ffmpegStub.outputOptions.getCall(3).args[0]).to.deep.equal(['-movflags disable_chpl'])
+    })
+
+    it('should not count escaped [CHAPTER] lines inside metadata values', async () => {
+      mimeType = 'audio/mp4'
+      audioFilePath = '/path/to/audio/file.m4b'
+      metadataFilePath = Path.join(tempDir, 'ffmetadata.txt')
+      await writeFFMetadataFile({ title: 'Book', description: 'Intro\n[CHAPTER]\n[CHAPTER]' }, buildChapters(255), metadataFilePath)
+
+      await addCoverAndMetadataToFile(audioFilePath, coverFilePath, metadataFilePath, track, mimeType, null, ffmpegStub, copyStub)
+
+      expect(ffmpegStub.outputOptions.getCall(2).args[0]).to.deep.equal(['-f mp4'])
+    })
+
+    it('should not pass -movflags disable_chpl for mp3 files with more than 255 chapters', async () => {
+      mimeType = 'audio/mpeg'
+      audioFilePath = '/path/to/audio/file.mp3'
+      metadataFilePath = Path.join(tempDir, 'ffmetadata.txt')
+      await writeFFMetadataFile({ title: 'Book' }, buildChapters(256), metadataFilePath)
+
+      await addCoverAndMetadataToFile(audioFilePath, coverFilePath, metadataFilePath, track, mimeType, null, ffmpegStub, copyStub)
+
+      expect(ffmpegStub.outputOptions.getCall(2).args[0]).to.deep.equal(['-id3v2_version 3'])
+      expect(ffmpegStub.outputOptions.getCalls().flatMap((c) => c.args[0])).to.not.include('-movflags disable_chpl')
+    })
   })
 })
