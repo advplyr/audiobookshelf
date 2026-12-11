@@ -2,8 +2,9 @@ const axios = require('axios')
 const Path = require('path')
 const ssrfFilter = require('ssrf-req-filter')
 const exec = require('child_process').exec
+const nodeFs = require('fs')
 const fs = require('../libs/fsExtra')
-const rra = require('../libs/recursiveReaddirAsync')
+const Limiter = require('../libs/watcher/promise-concurrency-limiter')
 const Logger = require('../Logger')
 const { AudioMimeType } = require('./constants')
 
@@ -186,6 +187,49 @@ module.exports.shouldIgnoreFile = (path) => {
  * @property {number} deep - depth of file in directory (0 is file in folder root)
  */
 
+const readdirWithTypes = (dirPath) => new Promise((resolve, reject) => nodeFs.readdir(dirPath, { withFileTypes: true }, (err, entries) => (err ? reject(err) : resolve(entries))))
+const statPath = (path) => new Promise((resolve, reject) => nodeFs.stat(path, (err, stats) => (err ? reject(err) : resolve(stats))))
+const realpathOrSelf = (path) => new Promise((resolve) => nodeFs.realpath(path, (err, resolved) => resolve(err ? path : resolved)))
+
+async function listFilesRecursive(rootPath) {
+  const limiter = new Limiter({ concurrency: 4 })
+
+  const listDir = async (dirPath, deep) => {
+    let entries
+    try {
+      entries = await limiter.add(() => readdirWithTypes(dirPath))
+    } catch (error) {
+      return { error }
+    }
+
+    const joinChild = (name) => dirPath + (dirPath.endsWith(Path.sep) ? '' : Path.sep) + name
+    const typed = await Promise.all(
+      entries.map(async (entry) => {
+        const fullname = joinChild(entry.name)
+        if (entry.isDirectory()) return { dir: fullname }
+        const item = { name: entry.name, path: dirPath, fullname, extension: Path.extname(entry.name).toLowerCase(), deep }
+        try {
+          const stats = await limiter.add(() => statPath(fullname))
+          if (!stats.isDirectory()) return { item }
+          return { dir: await limiter.add(() => realpathOrSelf(fullname)) }
+        } catch (error) {
+          return { item: { ...item, error } }
+        }
+      })
+    )
+
+    const files = typed.filter((t) => t.item).map((t) => t.item)
+    const subdirs = typed.filter((t) => t.dir).map((t) => t.dir)
+    const sublists = await Promise.all(subdirs.reverse().map((subdir) => listDir(subdir, deep + 1)))
+    for (const sublist of sublists) {
+      if (Array.isArray(sublist)) for (const file of sublist) files.push(file)
+    }
+    return files
+  }
+
+  return listDir(await realpathOrSelf(rootPath), 0)
+}
+
 /**
  * Get array of files inside dir
  * @param {string} path
@@ -203,17 +247,7 @@ module.exports.recurseFiles = async (path, relPathToReplace = null) => {
     relPathToReplace = path
   }
 
-  const options = {
-    mode: rra.LIST,
-    recursive: true,
-    stats: false,
-    ignoreFolders: true,
-    extensions: true,
-    deep: true,
-    realPath: true,
-    normalizePath: false
-  }
-  let list = await rra.list(path, options)
+  let list = await listFilesRecursive(path)
   if (list.error) {
     Logger.error('[fileUtils] Recurse files error', list.error)
     return []
