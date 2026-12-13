@@ -15,6 +15,8 @@ class Task {
     this.action = null // e.g. embed-metadata, encode-m4b, etc
     /** @type {Object} custom data */
     this.data = null // additional info for the action like libraryItemId
+    /** @type {((user: import('../models/User')) => boolean)|null} non-admin users who may see the task, not sent to clients */
+    this.userFilter = null
 
     /** @type {string} */
     this.title = null

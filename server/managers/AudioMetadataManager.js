@@ -274,7 +274,7 @@ class AudioMetadataMangaer {
     if (this.tasksRunning.length < this.MAX_CONCURRENT_TASKS && this.tasksQueued.length) {
       Logger.info(`[AudioMetadataManager] Task finished and dequeueing next task. ${this.tasksQueued.length} tasks queued.`)
       const nextTask = this.tasksQueued.shift()
-      SocketAuthority.emitter('metadata_embed_queue_update', {
+      SocketAuthority.adminEmitter('metadata_embed_queue_update', {
         libraryItemId: nextTask.data.libraryItemId,
         queued: false
       })
