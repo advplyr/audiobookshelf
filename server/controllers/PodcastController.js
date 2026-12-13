@@ -563,7 +563,7 @@ class PodcastController {
       Logger.error(`[PodcastController] Non-admin user "${req.user.username}" attempting to clear download queue`)
       return res.sendStatus(403)
     }
-    this.podcastManager.clearDownloadQueue(req.params.id)
+    this.podcastManager.clearDownloadQueue(req.libraryItem)
     res.sendStatus(200)
   }
 
