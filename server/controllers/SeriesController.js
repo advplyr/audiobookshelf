@@ -81,7 +81,7 @@ class SeriesController {
     req.series.set(payload)
     if (req.series.changed()) {
       await req.series.save()
-      SocketAuthority.emitter('series_updated', req.series.toOldJSON())
+      SocketAuthority.libraryEmitter('series_updated', req.series.toOldJSON(), req.series.libraryId)
     }
     res.json(req.series.toOldJSON())
   }
