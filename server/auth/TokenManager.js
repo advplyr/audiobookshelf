@@ -478,17 +478,21 @@ class TokenManager {
    * @param {string} refreshToken
    */
   async invalidateAllSessionsForRefreshToken(refreshToken) {
-    if (!refreshToken) return
+    if (typeof refreshToken !== 'string' || !refreshToken) return
 
-    const session = await Database.sessionModel.findOne({
-      where: {
-        [Op.or]: [{ refreshToken: refreshToken }, { lastRefreshToken: refreshToken }]
-      }
-    })
-    if (!session) return
+    try {
+      const session = await Database.sessionModel.findOne({
+        where: {
+          [Op.or]: [{ refreshToken: refreshToken }, { lastRefreshToken: refreshToken }]
+        }
+      })
+      if (!session) return
 
-    const numDeleted = await Database.sessionModel.destroy({ where: { userId: session.userId } })
-    Logger.info(`[TokenManager] Invalidated all JWT sessions for user ${session.userId}, ${numDeleted} deleted`)
+      const numDeleted = await Database.sessionModel.destroy({ where: { userId: session.userId } })
+      Logger.info(`[TokenManager] Invalidated all JWT sessions for user ${session.userId}, ${numDeleted} deleted`)
+    } catch (error) {
+      Logger.error(`[TokenManager] Error invalidating all sessions for refresh token: ${error.message}`)
+    }
   }
 
   /**
