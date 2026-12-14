@@ -67,6 +67,10 @@ class CronManager {
    * @param {import('../models/Library')} _library
    */
   startCronForLibrary(_library) {
+    if (!cron.validate(_library.settings.autoScanCronExpression)) {
+      Logger.error(`[CronManager] Invalid scan cron expression "${_library.settings.autoScanCronExpression}" for library ${_library.name}, skipping`)
+      return
+    }
     Logger.debug(`[CronManager] Init library scan cron for ${_library.name} on schedule ${_library.settings.autoScanCronExpression}`)
     const libScanCron = cron.schedule(_library.settings.autoScanCronExpression, async () => {
       const library = await Database.libraryModel.findByIdWithFolders(_library.id)

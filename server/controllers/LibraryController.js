@@ -1,5 +1,6 @@
 const { Request, Response, NextFunction } = require('express')
 const Sequelize = require('sequelize')
+const cron = require('../libs/nodeCron')
 const Path = require('path')
 const fs = require('../libs/fsExtra')
 const Logger = require('../Logger')
@@ -99,6 +100,9 @@ class LibraryController {
             if (!req.body.settings[key]) continue
             if (typeof req.body.settings[key] !== 'string') {
               return res.status(400).send(`Invalid request. Settings "${key}" must be a string`)
+            }
+            if (key === 'autoScanCronExpression' && !cron.validate(req.body.settings[key])) {
+              return res.status(400).send('Invalid request. Settings "autoScanCronExpression" must be a valid cron expression')
             }
             newLibraryPayload.settings[key] = req.body.settings[key]
           } else if (key === 'markAsFinishedPercentComplete' || key === 'markAsFinishedTimeRemaining') {
@@ -322,6 +326,10 @@ class LibraryController {
           if (req.body.settings[key] !== null && typeof req.body.settings[key] !== 'string') {
             Logger.error(`[LibraryController] Invalid request. Settings "${key}" must be a string`)
             return res.status(400).send(`Invalid request. Settings "${key}" must be a string`)
+          }
+          if (key === 'autoScanCronExpression' && req.body.settings[key] && !cron.validate(req.body.settings[key])) {
+            Logger.error(`[LibraryController] Invalid request. Settings "autoScanCronExpression" must be a valid cron expression`)
+            return res.status(400).send('Invalid request. Settings "autoScanCronExpression" must be a valid cron expression')
           }
           if (req.body.settings[key] !== updatedSettings[key]) {
             if (key === 'autoScanCronExpression') hasUpdatedScanCron = true
