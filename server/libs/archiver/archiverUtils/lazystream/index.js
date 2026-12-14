@@ -29,9 +29,11 @@ function Readable(fn, options) {
     return new Readable(fn, options);
 
   PassThrough.call(this, options);
+  var self = this;
 
   beforeFirstCall(this, '_read', function () {
     var source = fn.call(this, options);
+    self._source = source;
     var emit = this.emit.bind(this, 'error');
     source.on('error', emit);
     source.pipe(this);
@@ -39,6 +41,13 @@ function Readable(fn, options) {
 
   this.emit('readable');
 }
+
+Readable.prototype._destroy = function (err, callback) {
+  if (this._source && typeof this._source.destroy === 'function') {
+    this._source.destroy();
+  }
+  PassThrough.prototype._destroy.call(this, err, callback);
+};
 
 function Writable(fn, options) {
   if (!(this instanceof Writable))

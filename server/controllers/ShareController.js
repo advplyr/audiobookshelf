@@ -270,7 +270,7 @@ class ShareController {
       Logger.info(`[ShareController] Downloaded item "${itemTitle}" at "${itemPath}"`)
     } catch (error) {
       Logger.error(`[ShareController] Download failed for item "${itemTitle}" at "${itemPath}"`, error)
-      res.status(500).send('Failed to download the item')
+      zipHelpers.handleDownloadError(error, res)
     }
   }
 

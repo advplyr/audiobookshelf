@@ -495,6 +495,8 @@ class AudioFileScanner {
    * @returns {import('../models/Book').ChapterObject[]}
    */
   getBookChaptersFromAudioFiles(bookTitle, audioFiles, libraryScan) {
+    if (!audioFiles?.length) return []
+
     // If overdrive media markers are present then use those instead
     const overdriveChapters = parseOverdriveMediaMarkersAsChapters(audioFiles)
     if (overdriveChapters?.length) {
@@ -505,31 +507,56 @@ class AudioFileScanner {
 
     let chapters = []
 
-    // If first audio file has embedded chapters then use embedded chapters
-    if (audioFiles[0].chapters?.length) {
-      // If all files chapters are the same, then only make chapters for the first file
-      if (audioFiles.length === 1 || (audioFiles.length > 1 && audioFiles[0].chapters.length === audioFiles[1].chapters?.length && audioFiles[0].chapters.every((c, i) => c.title === audioFiles[1].chapters[i].title && c.start === audioFiles[1].chapters[i].start))) {
+    // Check if any audio file has embedded chapters
+    const hasEmbeddedChapters = audioFiles.some((af) => af.chapters?.length > 0)
+    if (hasEmbeddedChapters) {
+      const firstChapters = audioFiles[0].chapters?.filter(Boolean) || []
+      const lastChapterEnd = firstChapters[firstChapters.length - 1]?.end
+      const spansBeyondFirstFile = !audioFiles[0].duration || (Number.isFinite(lastChapterEnd) && lastChapterEnd > audioFiles[0].duration + 1)
+      // Only treat multi-file chapters as a duplicated book-wide chapter table if all files share identical chapters
+      // and the chapter table extends beyond the first file's duration
+      const allFilesHaveSameBookChapters =
+        audioFiles.length > 1 &&
+        firstChapters.length > 0 &&
+        spansBeyondFirstFile &&
+        audioFiles.slice(1).every((af) => {
+          const afChapters = af.chapters?.filter(Boolean) || []
+          return afChapters.length === firstChapters.length && firstChapters.every((c, i) => c.title === afChapters[i].title && c.start === afChapters[i].start && c.end === afChapters[i].end)
+        })
+
+      if ((audioFiles.length === 1 && firstChapters.length > 0) || allFilesHaveSameBookChapters) {
         libraryScan.addLog(LogLevel.DEBUG, `setChapters: Using embedded chapters in first audio file ${audioFiles[0].metadata?.path}`)
-        chapters = audioFiles[0].chapters.map((c) => ({ ...c }))
+        chapters = firstChapters
+          .filter((c, i) => {
+            if (!Number.isFinite(c.start) || !Number.isFinite(c.end) || c.end - c.start < 0.1) {
+              libraryScan.addLog(LogLevel.WARN, `Audio file "${audioFiles[0].metadata?.filename}" Chapter "${c.title}" (index ${i}) has invalid duration of ${c.end - c.start} seconds. Skipping this chapter.`)
+              return false
+            }
+            return true
+          })
+          .map((c, i) => ({
+            ...c,
+            id: i
+          }))
       } else {
         libraryScan.addLog(LogLevel.DEBUG, `setChapters: Using embedded chapters from all audio files ${audioFiles[0].metadata?.path}`)
         let currChapterId = 0
         let currStartTime = 0
 
         audioFiles.forEach((file) => {
-          if (file.duration) {
-            // Multi-file audiobook may include the previous and next chapters embedded with close to 0 duration
-            // Filter these out and log a warning
-            // See https://github.com/advplyr/audiobookshelf/issues/3361
-            const afChaptersCleaned =
-              file.chapters?.filter((c, i) => {
-                if (c.end - c.start < 0.1) {
-                  libraryScan.addLog(LogLevel.WARN, `Audio file "${file.metadata.filename}" Chapter "${c.title}" (index ${i}) has invalid duration of ${c.end - c.start} seconds. Skipping this chapter.`)
-                  return false
-                }
-                return true
-              }) || []
+          // Multi-file audiobook may include the previous and next chapters embedded with close to 0 duration
+          // Filter these out and log a warning
+          // See https://github.com/advplyr/audiobookshelf/issues/3361
+          const afChaptersCleaned =
+            file.chapters?.filter((c, i) => {
+              if (!c || !Number.isFinite(c.start) || !Number.isFinite(c.end) || c.end - c.start < 0.1) {
+                libraryScan.addLog(LogLevel.WARN, `Audio file "${file.metadata?.filename}" Chapter "${c?.title}" (index ${i}) has invalid duration of ${c ? c.end - c.start : NaN} seconds. Skipping this chapter.`)
+                return false
+              }
+              return true
+            }) || []
 
+          if (file.duration || afChaptersCleaned.length > 0) {
             const afChapters = afChaptersCleaned.map((c, i) => ({
               ...c,
               id: currChapterId + i,
@@ -538,8 +565,8 @@ class AudioFileScanner {
             }))
             chapters = chapters.concat(afChapters)
 
-            currChapterId += afChaptersCleaned.length ?? 0
-            currStartTime += file.duration
+            currChapterId += afChaptersCleaned.length
+            currStartTime += file.duration || Math.max(...afChaptersCleaned.map((c) => c.end), 0)
           }
         })
         return chapters
@@ -557,7 +584,7 @@ class AudioFileScanner {
       let currStartTime = 0
       audioFiles.forEach((file) => {
         if (file.duration) {
-          let title = file.metadata.filename ? Path.basename(file.metadata.filename, Path.extname(file.metadata.filename)) : `Chapter ${currChapterId}`
+          let title = file.metadata?.filename ? Path.basename(file.metadata.filename, Path.extname(file.metadata.filename)) : `Chapter ${currChapterId}`
           if (useMetaTagAsTitle) {
             title = file.metaTags.tagTitle
           }

@@ -3,8 +3,20 @@ const { Response } = require('express')
 const Logger = require('../Logger')
 const archiver = require('../libs/archiver')
 
-module.exports.zipDirectoryPipe = (path, filename, res) => {
+/**
+ * Pipes an archiver instance to an Express response with full error/abort/cleanup handling.
+ *
+ * @param {Response} res
+ * @param {string} filename
+ * @param {(archive: ReturnType<typeof archiver>) => void} populateArchive
+ * @returns {Promise<void>}
+ */
+function pipeArchiveToResponse(res, filename, populateArchive) {
   return new Promise((resolve, reject) => {
+    if (res.destroyed || res.writableEnded) {
+      return reject(new Error('Response stream already closed'))
+    }
+
     // create a file to stream archive data to
     res.attachment(filename)
 
@@ -12,44 +24,110 @@ module.exports.zipDirectoryPipe = (path, filename, res) => {
       zlib: { level: 0 } // Sets the compression level.
     })
 
+    let settled = false
+
+    const cleanup = () => {
+      res.off('close', onClose)
+      res.off('finish', onFinish)
+      res.off('error', onResError)
+    }
+
+    const failArchive = (err) => {
+      cleanup()
+      if (typeof archive.unpipe === 'function') {
+        archive.unpipe(res)
+      }
+      if (typeof archive.abort === 'function') {
+        archive.abort()
+      }
+      if (typeof archive.destroy === 'function') {
+        archive.destroy()
+      }
+      if (res.headersSent && !res.destroyed && typeof res.destroy === 'function') {
+        res.destroy()
+      }
+      if (!settled) {
+        settled = true
+        reject(err)
+      }
+    }
+
+    const onClose = () => {
+      cleanup()
+      if (!res.writableEnded) {
+        if (typeof archive.unpipe === 'function') {
+          archive.unpipe(res)
+        }
+        if (typeof archive.abort === 'function') {
+          archive.abort()
+        }
+        if (typeof archive.destroy === 'function') {
+          archive.destroy()
+        }
+        Logger.debug('[DownloadManager] Response closed before download finished; archive aborted.')
+      } else {
+        Logger.info(archive.pointer() + ' total bytes')
+        Logger.debug('archiver has been finalized and the output file descriptor has closed.')
+      }
+      if (!settled) {
+        settled = true
+        resolve()
+      }
+    }
+
+    const onFinish = () => {
+      Logger.debug('Data has been drained')
+    }
+
+    const onResError = (err) => {
+      Logger.error(`[DownloadManager] Response stream error: ${err.message}`)
+      failArchive(err)
+    }
+
     // listen for all archive data to be written
     // 'close' event is fired only when a file descriptor is involved
-    res.on('close', () => {
-      Logger.info(archive.pointer() + ' total bytes')
-      Logger.debug('archiver has been finalized and the output file descriptor has closed.')
-      resolve()
-    })
+    res.on('close', onClose)
 
     // This event is fired when the data source is drained no matter what was the data source.
-    // It is not part of this library but rather from the NodeJS Stream API.
-    // @see: https://nodejs.org/api/stream.html#stream_event_end
-    res.on('end', () => {
-      Logger.debug('Data has been drained')
-    })
+    res.on('finish', onFinish)
+    res.on('error', onResError)
 
     // good practice to catch warnings (ie stat failures and other non-blocking errors)
     archive.on('warning', function (err) {
       if (err.code === 'ENOENT') {
-        // log warning
         Logger.warn(`[DownloadManager] Archiver warning: ${err.message}`)
       } else {
-        // throw error
         Logger.error(`[DownloadManager] Archiver error: ${err.message}`)
-        // throw err
-        reject(err)
       }
+      failArchive(err)
     })
     archive.on('error', function (err) {
       Logger.error(`[DownloadManager] Archiver error: ${err.message}`)
-      reject(err)
+      failArchive(err)
     })
 
-    // pipe archive data to the file
+    // pipe archive data to the response
     archive.pipe(res)
 
-    archive.directory(path, false)
+    try {
+      populateArchive(archive)
+    } catch (err) {
+      failArchive(err)
+      return
+    }
 
-    archive.finalize()
+    if (!settled) {
+      Promise.resolve(archive.finalize()).catch((err) => {
+        Logger.error(`[DownloadManager] Archiver finalize error: ${err.message}`)
+        failArchive(err)
+      })
+    }
+  })
+}
+
+module.exports.zipDirectoryPipe = (path, filename, res) => {
+  return pipeArchiveToResponse(res, filename, (archive) => {
+    archive.directory(path, false)
   })
 }
 
@@ -62,52 +140,7 @@ module.exports.zipDirectoryPipe = (path, filename, res) => {
  * @returns {Promise<void>} - Promise that resolves when the zip operation completes.
  */
 module.exports.zipDirectoriesPipe = (pathObjects, filename, res) => {
-  return new Promise((resolve, reject) => {
-    // create a file to stream archive data to
-    res.attachment(filename)
-
-    const archive = archiver('zip', {
-      zlib: { level: 0 } // Sets the compression level.
-    })
-
-    // listen for all archive data to be written
-    // 'close' event is fired only when a file descriptor is involved
-    res.on('close', () => {
-      if (!res.writableEnded) {
-        archive.abort()
-      }
-      Logger.info(archive.pointer() + ' total bytes')
-      Logger.debug('archiver has been finalized and the output file descriptor has closed.')
-      resolve()
-    })
-
-    // This event is fired when the data source is drained no matter what was the data source.
-    // It is not part of this library but rather from the NodeJS Stream API.
-    // @see: https://nodejs.org/api/stream.html#stream_event_end
-    res.on('end', () => {
-      Logger.debug('Data has been drained')
-    })
-
-    // good practice to catch warnings (ie stat failures and other non-blocking errors)
-    archive.on('warning', function (err) {
-      if (err.code === 'ENOENT') {
-        // log warning
-        Logger.warn(`[DownloadManager] Archiver warning: ${err.message}`)
-      } else {
-        // throw error
-        Logger.error(`[DownloadManager] Archiver error: ${err.message}`)
-        // throw err
-        reject(err)
-      }
-    })
-    archive.on('error', function (err) {
-      Logger.error(`[DownloadManager] Archiver error: ${err.message}`)
-      reject(err)
-    })
-
-    // pipe archive data to the file
-    archive.pipe(res)
-
+  return pipeArchiveToResponse(res, filename, (archive) => {
     // Add each path as a directory or file in the zip
     pathObjects.forEach((pathObject) => {
       const entryName = pathObject.name || Path.basename(pathObject.path)
@@ -118,8 +151,6 @@ module.exports.zipDirectoriesPipe = (pathObjects, filename, res) => {
         archive.file(pathObject.path, { name: entryName })
       }
     })
-
-    archive.finalize()
   })
 }
 
@@ -137,5 +168,7 @@ module.exports.handleDownloadError = (error, res) => {
     } else {
       return res.status(500).send('Download failed')
     }
+  } else if (!res.destroyed && typeof res.destroy === 'function') {
+    res.destroy()
   }
 }

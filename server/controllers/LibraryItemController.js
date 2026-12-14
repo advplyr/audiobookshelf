@@ -156,6 +156,8 @@ class LibraryItemController {
       } else {
         return res.status(500).send('Download failed')
       }
+    } else if (!res.destroyed && typeof res.destroy === 'function') {
+      res.destroy()
     }
   }
 

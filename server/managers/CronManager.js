@@ -42,10 +42,26 @@ class CronManager {
   initOpenSessionCleanupCron() {
     cron.schedule('30 0 * * *', async () => {
       Logger.debug('[CronManager] Open session cleanup cron executing')
-      ShareManager.closeStaleOpenShareSessions()
-      await this.playbackSessionManager.closeStaleOpenSessions()
-      await Database.cleanupExpiredSessions()
-      await Database.deactivateExpiredApiKeys()
+      try {
+        await ShareManager.closeStaleOpenShareSessions()
+      } catch (error) {
+        Logger.error(`[CronManager] Failed to close stale open share sessions`, error)
+      }
+      try {
+        await this.playbackSessionManager.closeStaleOpenSessions()
+      } catch (error) {
+        Logger.error(`[CronManager] Failed to close stale open playback sessions`, error)
+      }
+      try {
+        await Database.cleanupExpiredSessions()
+      } catch (error) {
+        Logger.error(`[CronManager] Failed to cleanup expired sessions`, error)
+      }
+      try {
+        await Database.deactivateExpiredApiKeys()
+      } catch (error) {
+        Logger.error(`[CronManager] Failed to deactivate expired api keys`, error)
+      }
     })
   }
 
@@ -67,21 +83,34 @@ class CronManager {
    * @param {import('../models/Library')} _library
    */
   startCronForLibrary(_library) {
-    Logger.debug(`[CronManager] Init library scan cron for ${_library.name} on schedule ${_library.settings.autoScanCronExpression}`)
-    const libScanCron = cron.schedule(_library.settings.autoScanCronExpression, async () => {
-      const library = await Database.libraryModel.findByIdWithFolders(_library.id)
-      if (!library) {
-        Logger.error(`[CronManager] Library not found for scan cron ${_library.id}`)
-      } else {
-        Logger.debug(`[CronManager] Library scan cron executing for ${library.name}`)
-        LibraryScanner.scan(library)
-      }
-    })
-    this.libraryScanCrons.push({
-      libraryId: _library.id,
-      expression: _library.settings.autoScanCronExpression,
-      task: libScanCron
-    })
+    const expression = _library.settings.autoScanCronExpression
+    if (!cron.validate(expression)) {
+      Logger.error(`[CronManager] Invalid auto scan cron expression "${expression}" for library "${_library.name}"`)
+      return
+    }
+    Logger.debug(`[CronManager] Init library scan cron for ${_library.name} on schedule ${expression}`)
+    try {
+      const libScanCron = cron.schedule(expression, async () => {
+        try {
+          const library = await Database.libraryModel.findByIdWithFolders(_library.id)
+          if (!library) {
+            Logger.error(`[CronManager] Library not found for scan cron ${_library.id}`)
+          } else {
+            Logger.debug(`[CronManager] Library scan cron executing for ${library.name}`)
+            await LibraryScanner.scan(library)
+          }
+        } catch (error) {
+          Logger.error(`[CronManager] Library scan cron failed for ${_library.id}`, error)
+        }
+      })
+      this.libraryScanCrons.push({
+        libraryId: _library.id,
+        expression,
+        task: libScanCron
+      })
+    } catch (error) {
+      Logger.error(`[CronManager] Failed to schedule library scan cron for ${_library.id}`, error)
+    }
   }
 
   /**
@@ -184,38 +213,51 @@ class CronManager {
     }
     this.podcastCronExpressionsExecuting.push(expression)
 
-    const libraryItemIds = podcastCron.libraryItemIds
-    Logger.debug(`[CronManager] Start executing podcast cron ${expression} for ${libraryItemIds.length} item(s)`)
+    try {
+      const libraryItemIds = podcastCron.libraryItemIds
+      Logger.debug(`[CronManager] Start executing podcast cron ${expression} for ${libraryItemIds.length} item(s)`)
 
-    // Get podcast library items to check
-    const libraryItems = []
-    for (const libraryItemId of libraryItemIds) {
-      const libraryItem = await Database.libraryItemModel.getExpandedById(libraryItemId)
-      if (!libraryItem) {
-        Logger.error(`[CronManager] Library item ${libraryItemId} not found for episode check cron ${expression}`)
-        podcastCron.libraryItemIds = podcastCron.libraryItemIds.filter((lid) => lid !== libraryItemId) // Filter it out
-      } else {
-        libraryItems.push(libraryItem)
+      // Get podcast library items to check
+      const libraryItems = []
+      for (const libraryItemId of libraryItemIds) {
+        try {
+          const libraryItem = await Database.libraryItemModel.getExpandedById(libraryItemId)
+          if (!libraryItem) {
+            Logger.error(`[CronManager] Library item ${libraryItemId} not found for episode check cron ${expression}`)
+            podcastCron.libraryItemIds = podcastCron.libraryItemIds.filter((lid) => lid !== libraryItemId) // Filter it out
+          } else {
+            libraryItems.push(libraryItem)
+          }
+        } catch (error) {
+          Logger.error(`[CronManager] Failed to fetch library item ${libraryItemId} for episode check cron ${expression}`, error)
+        }
       }
-    }
 
-    // Run episode checks
-    for (const libraryItem of libraryItems) {
-      const keepAutoDownloading = await this.podcastManager.runEpisodeCheck(libraryItem)
-      if (!keepAutoDownloading) {
-        // auto download was disabled
-        podcastCron.libraryItemIds = podcastCron.libraryItemIds.filter((lid) => lid !== libraryItem.id) // Filter it out
+      // Run episode checks
+      for (const libraryItem of libraryItems) {
+        try {
+          const keepAutoDownloading = await this.podcastManager.runEpisodeCheck(libraryItem)
+          if (!keepAutoDownloading) {
+            // auto download was disabled
+            podcastCron.libraryItemIds = podcastCron.libraryItemIds.filter((lid) => lid !== libraryItem.id) // Filter it out
+          }
+        } catch (error) {
+          Logger.error(`[CronManager] Failed episode check for library item ${libraryItem.id} in cron ${expression}`, error)
+        }
       }
-    }
 
-    // Stop and remove cron if no more library items
-    if (!podcastCron.libraryItemIds.length) {
-      this.removePodcastEpisodeCron(podcastCron)
-      return
-    }
+      // Stop and remove cron if no more library items
+      if (!podcastCron.libraryItemIds.length) {
+        this.removePodcastEpisodeCron(podcastCron)
+        return
+      }
 
-    Logger.debug(`[CronManager] Finished executing podcast cron ${expression} for ${libraryItems.length} item(s)`)
-    this.podcastCronExpressionsExecuting = this.podcastCronExpressionsExecuting.filter((exp) => exp !== expression)
+      Logger.debug(`[CronManager] Finished executing podcast cron ${expression} for ${libraryItems.length} item(s)`)
+    } catch (error) {
+      Logger.error(`[CronManager] Failed executing podcast cron ${expression}`, error)
+    } finally {
+      this.podcastCronExpressionsExecuting = this.podcastCronExpressionsExecuting.filter((exp) => exp !== expression)
+    }
   }
 
   removePodcastEpisodeCron(podcastCron) {

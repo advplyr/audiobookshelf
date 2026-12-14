@@ -79,9 +79,11 @@ Archiver.prototype._abort = function () {
   this._queue.kill();
   this._statQueue.kill();
 
-  if (this._queue.idle()) {
-    this._shutdown();
+  if (this._task && this._task.source && typeof this._task.source.destroy === 'function') {
+    this._task.source.destroy();
   }
+
+  this._shutdown();
 };
 
 /**
