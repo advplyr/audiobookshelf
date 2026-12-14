@@ -484,8 +484,11 @@ class Auth {
      * Use ?allDevices=1 to destroy every session for this user instead of just the current one
      */
     router.post('/logout', async (req, res) => {
-      // Refresh token be alternatively be sent in the header
-      const refreshToken = req.cookies.refresh_token || req.headers['x-refresh-token']
+      // Refresh token can also be sent in the header.
+      // cookie-parser turns a "j:" cookie into an object, which must not be queried as a token.
+      const cookieToken = req.cookies.refresh_token
+      const headerToken = req.headers['x-refresh-token']
+      const refreshToken = typeof cookieToken === 'string' ? cookieToken : typeof headerToken === 'string' ? headerToken : null
       const allDevices = req.query.allDevices === '1'
 
       // Clear refresh token cookie
