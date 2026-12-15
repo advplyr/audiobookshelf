@@ -49,7 +49,6 @@
 
           <p class="text-sm text-white/70">
             <span v-if="!isIOS">{{ $strings.NoteUploaderFoldersWithMediaFiles }}</span> <span v-if="selectedLibraryMediaType === 'book'">{{ $strings.NoteUploaderOnlyAudioFiles }}</span>
-            <span v-if="selectedLibraryMediaType === 'book'">{{ $strings.NoteUploaderZip }}</span>
           </p>
         </div>
       </div>
@@ -125,7 +124,6 @@ export default {
       Object.values(this.$constants.SupportedFileTypes).forEach((types) => {
         extensions = extensions.concat(types.map((t) => `.${t}`))
       })
-      if (this.selectedLibraryMediaType === 'book') extensions.push('.zip')
       return extensions
     },
     isIOS() {
@@ -323,27 +321,14 @@ export default {
         form.set(`${index++}`, file)
       })
 
-      const isZip = item.files[0]?.filetype === 'zip'
-      const socket = isZip ? this.$root.socket : null
-      const uploadId = socket ? this.$randomId() : null
-      const onExtract = (event) => {
-        if (event.uploadId !== uploadId) return
-        this.updateItemCardProgress(item.index, { extracting: true, loaded: event.loaded, total: event.total })
-      }
-      if (socket) {
-        form.set('uploadId', uploadId)
-        socket.on('zip_extract_progress', onExtract)
-      }
-
       const config = {
         onUploadProgress: (progressEvent) => {
-          if (!progressEvent.lengthComputable) return
-          const { loaded, total } = progressEvent
-          if (isZip && !socket?.connected && total > 0 && loaded >= total) {
-            // Without live progress, keep the spinner but drop the completed upload bar.
-            this.updateItemCardProgress(item.index, { extracting: true })
-          } else {
-            this.updateItemCardProgress(item.index, { loaded, total })
+          if (progressEvent.lengthComputable) {
+            const progress = {
+              loaded: progressEvent.loaded,
+              total: progressEvent.total
+            }
+            this.updateItemCardProgress(item.index, progress)
           }
         }
       }
@@ -353,10 +338,9 @@ export default {
         .then(() => true)
         .catch((error) => {
           console.error('Failed to upload item', error)
-          this.$toast.error(error.response?.data?.error || error.response?.data || 'Oops, something went wrong...')
+          this.$toast.error(error.response?.data || 'Oops, something went wrong...')
           return false
         })
-        .finally(() => socket?.off('zip_extract_progress', onExtract))
     },
     validateItems() {
       var itemData = []
