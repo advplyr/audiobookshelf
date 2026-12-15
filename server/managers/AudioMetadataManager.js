@@ -3,6 +3,7 @@ const SocketAuthority = require('../SocketAuthority')
 const Logger = require('../Logger')
 const fs = require('../libs/fsExtra')
 const ffmpegHelpers = require('../utils/ffmpegHelpers')
+const musicMetadataHelpers = require('../utils/musicMetadataHelpers')
 const TaskManager = require('./TaskManager')
 const Task = require('../objects/Task')
 const fileUtils = require('../utils/fileUtils')
@@ -89,10 +90,12 @@ class AudioMetadataMangaer {
         filename: af.metadata.filename,
         path: af.metadata.path,
         cachePath: Path.join(itemCachePath, af.metadata.filename),
-        duration: af.duration
+        duration: af.duration,
+        mimeType: af.mimeType
       })),
       coverPath: libraryItem.media.coverPath,
       metadataObject: ffmpegHelpers.getFFMetadataObject(libraryItem, audioFiles.length),
+      commonMetadata: musicMetadataHelpers.getCommonMetadata(libraryItem),
       itemCachePath,
       chapters,
       mimeType,
@@ -185,9 +188,10 @@ class AudioMetadataMangaer {
       }
     }
 
-    // Create ffmetadata file
+    // Only the FFmpeg fallback needs an intermediate metadata file.
     const ffmetadataPath = Path.join(task.data.itemCachePath, 'ffmetadata.txt')
-    const success = await ffmpegHelpers.writeFFMetadataFile(task.data.metadataObject, task.data.chapters, ffmetadataPath)
+    const needsFFmpeg = task.data.audioFiles.some((af) => !musicMetadataHelpers.isMp4(af.mimeType))
+    const success = !needsFFmpeg || (await ffmpegHelpers.writeFFMetadataFile(task.data.metadataObject, task.data.chapters, ffmetadataPath))
     if (!success) {
       Logger.error(`[AudioMetadataManager] Failed to write ffmetadata file for audiobook "${task.data.libraryItemId}"`)
       const taskFailedString = {
@@ -228,10 +232,15 @@ class AudioMetadataMangaer {
       }
 
       try {
-        await ffmpegHelpers.addCoverAndMetadataToFile(af.path, task.data.coverPath, ffmetadataPath, af.index, task.data.mimeType, (progress) => {
+        const onProgress = (progress) => {
           SocketAuthority.adminEmitter('task_progress', { libraryItemId: task.data.libraryItemId, progress: cummulativeProgress + progress * audioFileRelativeDuration })
           SocketAuthority.adminEmitter('track_progress', { libraryItemId: task.data.libraryItemId, ino: af.ino, progress })
-        })
+        }
+        if (musicMetadataHelpers.isMp4(af.mimeType)) {
+          await musicMetadataHelpers.addCoverAndMetadataToFile(af.path, task.data.coverPath, task.data.commonMetadata, task.data.chapters, af.index, task.data.audioFiles.length, af.duration, onProgress)
+        } else {
+          await ffmpegHelpers.addCoverAndMetadataToFile(af.path, task.data.coverPath, ffmetadataPath, af.index, af.mimeType, onProgress)
+        }
         Logger.info(`[AudioMetadataManager] Successfully tagged audio file "${af.path}"`)
       } catch (err) {
         Logger.error(`[AudioMetadataManager] Failed to tag audio file "${af.path}"`, err)
