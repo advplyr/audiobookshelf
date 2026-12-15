@@ -262,6 +262,13 @@ class CoverManager {
   async saveEbookCoverArt(ebookFileScanData, libraryItemId, libraryItemPath) {
     if (!ebookFileScanData?.ebookCoverPath) return null
 
+    let extname = Path.extname(ebookFileScanData.ebookCoverPath).toLowerCase() || '.jpg'
+    if (extname === '.jpeg') extname = '.jpg'
+    if (!globals.SupportedImageTypes.includes(extname.slice(1))) {
+      Logger.warn(`[CoverManager] Ebook cover "${ebookFileScanData.ebookCoverPath}" is not a supported image type`)
+      return null
+    }
+
     let coverDirPath = null
     if (global.ServerSettings.storeCoverWithItem && libraryItemPath) {
       coverDirPath = libraryItemPath
@@ -270,8 +277,6 @@ class CoverManager {
     }
     await fs.ensureDir(coverDirPath)
 
-    let extname = Path.extname(ebookFileScanData.ebookCoverPath) || '.jpg'
-    if (extname === '.jpeg') extname = '.jpg'
     const coverFilename = `cover${extname}`
     const coverFilePath = Path.join(coverDirPath, coverFilename)
 
