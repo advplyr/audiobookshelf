@@ -9,6 +9,7 @@
 /metadata/
 /plugins/
 /client-react/
+# Build output left over from the removed Vue client
 /client/.nuxt/
 /client/dist/
 /dist/

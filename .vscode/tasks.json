@@ -20,17 +20,6 @@
 				"kind": "test",
 				"isDefault": true
 			}
-		},
-		{
-			"path": "client",
-			"type": "npm",
-			"script": "dev",
-			"detail": "nuxt",
-			"label": "Run Live-reload client",
-			"group": {
-				"kind": "test",
-				"isDefault": false
-			}
 		}
 	]
 }

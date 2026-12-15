@@ -14,10 +14,6 @@ if [ -d node_modules ]; then
   sudo chown $(id -u):$(id -g) node_modules
 fi
 
-if [ -d client/node_modules ]; then
-  sudo chown $(id -u):$(id -g) client/node_modules
-fi
-
 # Install packages for the server
 if [ -f package.json ]; then
     npm ci

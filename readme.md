@@ -12,7 +12,7 @@
   </p>
 </div>
 
-## ⚠️ Frontend pull requests are not being reviewed or merged for the existing Vue frontend. The frontend is currently being rewritten and migrated to React and should be available soon.
+## The web client lives in [audiobookshelf-client-react](https://github.com/audiobookshelf/audiobookshelf-client-react). Frontend pull requests go there.
 
 # About
 
