@@ -459,7 +459,7 @@ class Book extends Model {
       await bookAuthorModel.removeByIds(author.id, this.id)
       const numBooks = await bookAuthorModel.getCountForAuthor(author.id)
       if (numBooks > 0) {
-        SocketAuthority.emitter('author_updated', author.toOldJSONExpanded(numBooks))
+        SocketAuthority.libraryEmitter('author_updated', author.toOldJSONExpanded(numBooks), libraryId)
       }
       Logger.debug(`[Book] "${this.title}" Removed author "${author.name}"`)
       this.authors = this.authors.filter((au) => au.id !== author.id)
@@ -477,10 +477,10 @@ class Book extends Model {
         continue
       }
       if (created) {
-        SocketAuthority.emitter('author_added', author.toOldJSON())
+        SocketAuthority.libraryEmitter('author_added', author.toOldJSON(), libraryId)
       } else {
         const numBooks = await bookAuthorModel.getCountForAuthor(author.id)
-        SocketAuthority.emitter('author_updated', author.toOldJSONExpanded(numBooks))
+        SocketAuthority.libraryEmitter('author_updated', author.toOldJSONExpanded(numBooks), libraryId)
       }
       Logger.debug(`[Book] "${this.title}" Added author "${author.name}"`)
       this.authors.push(author)
