@@ -3,13 +3,14 @@ const Logger = require('./Logger')
 const Database = require('./Database')
 const TokenManager = require('./auth/TokenManager')
 const CoverSearchManager = require('./managers/CoverSearchManager')
-const { LogLevel } = require('./utils/constants')
+const { LogLevel, ApiVersion } = require('./utils/constants')
 
 /**
  * @typedef SocketClient
  * @property {string} id socket id
  * @property {SocketIO.Socket} socket
  * @property {number} connected_at
+ * @property {number} apiVersion ApiVersion of the socket.io server the client connected to
  * @property {import('./models/User')} user
  */
 
@@ -64,6 +65,31 @@ class SocketAuthority {
     }
   }
 
+  /**
+   * Emits event to all authorized clients, with the payload for each client's API version
+   * (legacy /socket.io or v3 /v3/socket.io). Build each payload once and pass it here.
+   *
+   * @param {string} evt
+   * @param {Object<number, any>} dataByApiVersion payload keyed by ApiVersion, e.g. { [ApiVersion.Legacy]: legacyData, [ApiVersion.V3]: v3Data }.
+   *   A `null` payload means the event is not sent to clients of that version (e.g. a v3-only event).
+   * @param {Function} [filter] optional filter function to only send event to specific users
+   */
+  versionedEmitter(evt, dataByApiVersion, filter = null) {
+    for (const socketId in this.clients) {
+      const client = this.clients[socketId]
+      if (!client.user) continue
+      if (filter && !filter(client.user)) continue
+
+      if (!(client.apiVersion in dataByApiVersion)) {
+        Logger.error(`[SocketAuthority] versionedEmitter: no "${evt}" payload for api version ${client.apiVersion}`)
+        continue
+      }
+      const data = dataByApiVersion[client.apiVersion]
+      if (data === null) continue
+      client.socket.emit(evt, data)
+    }
+  }
+
   // Emits event to all clients for a specific user
   clientEmitter(userId, evt, data) {
     const clients = this.getClientsForUser(userId)
@@ -100,13 +126,55 @@ class SocketAuthority {
    *
    * @param {string} evt
    * @param {import('./models/LibraryItem')} libraryItem
+   * @param {Object} [options]
+   * @param {'expanded'|'minified'|'none'} [options.v3] what v3 clients get (legacy clients always get toOldJSONExpanded()):
+   *   - `expanded` (default): toOldJSONExpanded()
+   *   - `minified`: toOldJSONMinified(), when episode-level changes go out in separate events (e.g. episodes_removed),
+   *     so the payload does not grow with the episode count
+   *   - `none`: nothing, when the item itself did not change (e.g. only episodes were updated)
    */
-  libraryItemEmitter(evt, libraryItem) {
-    for (const socketId in this.clients) {
-      if (this.clients[socketId].user?.checkCanAccessLibraryItem(libraryItem)) {
-        this.clients[socketId].socket.emit(evt, libraryItem.toOldJSONExpanded())
-      }
+  libraryItemEmitter(evt, libraryItem, { v3 = 'expanded' } = {}) {
+    // Serialize once for all clients
+    const libraryItemJson = libraryItem.toOldJSONExpanded()
+    const filter = (user) => user.checkCanAccessLibraryItem(libraryItem)
+    if (v3 === 'expanded') {
+      this.emitter(evt, libraryItemJson, filter)
+      return
     }
+    const v3Json = v3 === 'minified' ? libraryItem.toOldJSONMinified() : null
+    this.versionedEmitter(evt, { [ApiVersion.Legacy]: libraryItemJson, [ApiVersion.V3]: v3Json }, filter)
+  }
+
+  /**
+   * Emits the v3-only `episodes_removed` event for episodes removed from a podcast library item.
+   * Legacy clients get removals through the expanded `item_updated`.
+   *
+   * @param {import('./models/LibraryItem')} libraryItem
+   * @param {import('./models/PodcastEpisode')[]} episodes removed episodes
+   */
+  podcastEpisodesRemovedEmitter(libraryItem, episodes) {
+    const payload = {
+      libraryItemId: libraryItem.id,
+      libraryId: libraryItem.libraryId,
+      episodes: episodes.map((episode) => ({ id: episode.id, libraryFileIno: episode.audioFile?.ino || null }))
+    }
+    this.versionedEmitter('episodes_removed', { [ApiVersion.Legacy]: null, [ApiVersion.V3]: payload }, (user) => user.checkCanAccessLibraryItem(libraryItem))
+  }
+
+  /**
+   * Emits the v3-only `episodes_updated` event for updated episodes of a podcast library item.
+   * Legacy clients get updates through the expanded `item_updated`.
+   *
+   * @param {import('./models/LibraryItem')} libraryItem
+   * @param {import('./models/PodcastEpisode')[]} episodes updated episodes
+   */
+  podcastEpisodesUpdatedEmitter(libraryItem, episodes) {
+    const payload = {
+      libraryItemId: libraryItem.id,
+      libraryId: libraryItem.libraryId,
+      episodes: episodes.map((episode) => episode.toOldJSONExpanded(libraryItem.id))
+    }
+    this.versionedEmitter('episodes_updated', { [ApiVersion.Legacy]: null, [ApiVersion.V3]: payload }, (user) => user.checkCanAccessLibraryItem(libraryItem))
   }
 
   /**
@@ -117,15 +185,17 @@ class SocketAuthority {
    * @param {import('./models/LibraryItem')[]} libraryItems
    */
   libraryItemsEmitter(evt, libraryItems) {
+    // Serialize each item once for all clients
+    const libraryItemsJson = libraryItems.map((li) => li.toOldJSONExpanded())
+
     for (const socketId in this.clients) {
-      if (this.clients[socketId].user) {
-        const libraryItemsAccessibleToUser = libraryItems.filter((li) => this.clients[socketId].user.checkCanAccessLibraryItem(li))
-        if (libraryItemsAccessibleToUser.length) {
-          this.clients[socketId].socket.emit(
-            evt,
-            libraryItemsAccessibleToUser.map((li) => li.toOldJSONExpanded())
-          )
-        }
+      const user = this.clients[socketId].user
+      if (!user) continue
+
+      // Each client gets only the items it can access, so the payload is per client
+      const libraryItemsJsonAccessibleToUser = libraryItemsJson.filter((_, i) => user.checkCanAccessLibraryItem(libraryItems[i]))
+      if (libraryItemsJsonAccessibleToUser.length) {
+        this.clients[socketId].socket.emit(evt, libraryItemsJsonAccessibleToUser)
       }
     }
   }
@@ -161,16 +231,22 @@ class SocketAuthority {
       }
     }
 
-    const ioServer = new SocketIO.Server(Server.server, socketIoOptions)
-    ioServer.path = '/socket.io'
-    this.socketIoServers.push(ioServer)
+    const addSocketIoServer = (path, apiVersion) => {
+      const io = new SocketIO.Server(Server.server, { ...socketIoOptions, path })
+      io.path = path
+      io.apiVersion = apiVersion
+      this.socketIoServers.push(io)
+    }
 
+    // Legacy sockets (mobile apps, third-party clients) and v3 sockets (React web client, see /v3/api).
+    // v3 event payloads may diverge from the legacy ones.
+    // Each is served at the bare path and, if set, under the router base path, so they work for clients
+    // that don't know the base path and behind reverse proxies that strip it (like the API routes)
+    addSocketIoServer('/socket.io', ApiVersion.Legacy)
+    addSocketIoServer('/v3/socket.io', ApiVersion.V3)
     if (global.RouterBasePath) {
-      // open a separate socket.io server for the router base path, keeping the original server open for legacy clients
-      const ioBasePath = `${global.RouterBasePath}/socket.io`
-      const ioBasePathServer = new SocketIO.Server(Server.server, { ...socketIoOptions, path: ioBasePath })
-      ioBasePathServer.path = ioBasePath
-      this.socketIoServers.push(ioBasePathServer)
+      addSocketIoServer(`${global.RouterBasePath}/socket.io`, ApiVersion.Legacy)
+      addSocketIoServer(`${global.RouterBasePath}/v3/socket.io`, ApiVersion.V3)
     }
 
     this.socketIoServers.forEach((io) => {
@@ -178,7 +254,8 @@ class SocketAuthority {
         this.clients[socket.id] = {
           id: socket.id,
           socket,
-          connected_at: Date.now()
+          connected_at: Date.now(),
+          apiVersion: io.apiVersion
         }
         socket.sheepClient = this.clients[socket.id]
 

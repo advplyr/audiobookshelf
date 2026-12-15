@@ -114,9 +114,10 @@ class Scanner {
     }
 
     if (hasUpdated) {
+      let updatedEpisodes = []
       if (libraryItem.isPodcast && libraryItem.media.feedURL) {
         // Quick match all unmatched podcast episodes
-        await this.quickMatchPodcastEpisodes(libraryItem, options)
+        updatedEpisodes = await this.quickMatchPodcastEpisodes(libraryItem, options)
       }
 
       await libraryItem.media.save()
@@ -126,7 +127,11 @@ class Scanner {
 
       await libraryItem.saveMetadataFile()
 
-      SocketAuthority.libraryItemEmitter('item_updated', libraryItem)
+      // v3 clients get a minified podcast plus the matched episodes. Books stay expanded (minified books omit audio files and chapters)
+      SocketAuthority.libraryItemEmitter('item_updated', libraryItem, { v3: libraryItem.isPodcast ? 'minified' : 'expanded' })
+      if (updatedEpisodes.length) {
+        SocketAuthority.podcastEpisodesUpdatedEmitter(libraryItem, updatedEpisodes)
+      }
     }
 
     return {
@@ -379,31 +384,31 @@ class Scanner {
    *
    * @param {import('../models/LibraryItem')} libraryItem
    * @param {QuickMatchOptions} options
-   * @returns {Promise<number>} - Number of episodes updated
+   * @returns {Promise<import('../models/PodcastEpisode')[]>} - Updated episodes
    */
   async quickMatchPodcastEpisodes(libraryItem, options = {}) {
     /** @type {import('../models/PodcastEpisode')[]} */
     const episodesToQuickMatch = libraryItem.media.podcastEpisodes.filter((ep) => !ep.enclosureURL) // Only quick match episodes that are not already matched
-    if (!episodesToQuickMatch.length) return 0
+    if (!episodesToQuickMatch.length) return []
 
     const feed = await getPodcastFeed(libraryItem.media.feedURL)
     if (!feed) {
       Logger.error(`[Scanner] quickMatchPodcastEpisodes: Unable to quick match episodes feed not found for "${libraryItem.media.feedURL}"`)
-      return 0
+      return []
     }
 
-    let numEpisodesUpdated = 0
+    const updatedEpisodes = []
     for (const episode of episodesToQuickMatch) {
       const episodeMatches = findMatchingEpisodesInFeed(feed, episode.title, 0.1)
       if (episodeMatches?.length) {
         const wasUpdated = await this.updateEpisodeWithMatch(episode, episodeMatches[0].episode, options)
-        if (wasUpdated) numEpisodesUpdated++
+        if (wasUpdated) updatedEpisodes.push(episode)
       }
     }
-    if (numEpisodesUpdated) {
-      Logger.info(`[Scanner] quickMatchPodcastEpisodes: Updated ${numEpisodesUpdated} episodes for "${libraryItem.media.title}"`)
+    if (updatedEpisodes.length) {
+      Logger.info(`[Scanner] quickMatchPodcastEpisodes: Updated ${updatedEpisodes.length} episodes for "${libraryItem.media.title}"`)
     }
-    return numEpisodesUpdated
+    return updatedEpisodes
   }
 
   /**

@@ -96,6 +96,32 @@ describe('ApiCacheManager', () => {
     })
   })
 
+  describe('api versions', () => {
+    it('caches /api and /v3/api responses for the same url separately', () => {
+      const lruCache = new LRUCache({ max: 10 })
+      manager = new ApiCacheManager(lruCache)
+      const url = '/libraries/abc-123/items?limit=10'
+
+      // Legacy request populates the cache
+      const legacyReq = { user: { username: 'u' }, apiVersion: 2, url, query: {} }
+      const legacyRes = { send: sinon.spy(), getHeaders: sinon.stub().returns({}), statusCode: 200, status: sinon.spy(), set: sinon.spy() }
+      manager.middleware(legacyReq, legacyRes, sinon.spy())
+      legacyRes.send('legacy body')
+
+      // v3 request for the same url must not get the legacy response
+      const v3Req = { user: { username: 'u' }, apiVersion: 3, url, query: {} }
+      const v3Res = { send: sinon.spy(), getHeaders: sinon.stub().returns({}), statusCode: 200, status: sinon.spy(), set: sinon.spy() }
+      const v3Next = sinon.spy()
+      manager.middleware(v3Req, v3Res, v3Next)
+
+      // Cache miss: passed on to the handler, no cached body sent (middleware wraps res.send, the spy is now originalSend)
+      expect(v3Next.calledOnce).to.be.true
+      expect(v3Res.originalSend.called).to.be.false
+      expect(lruCache.get(JSON.stringify({ user: 'u', apiVersion: 2, url }))).to.exist
+      expect(lruCache.get(JSON.stringify({ user: 'u', apiVersion: 3, url }))).to.be.undefined
+    })
+  })
+
   describe('clear on mediaProgress', () => {
     it('should remove recent-episodes cache entries', () => {
       const key = JSON.stringify({ user: 'u', url: '/libraries/abc-123/recent-episodes?limit=50&page=0' })

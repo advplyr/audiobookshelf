@@ -112,7 +112,8 @@ class ApiCacheManager {
         return next()
       }
 
-      const key = { user: req.user.username, url: req.url }
+      // req.url is relative to the router mount, so it is the same for /api and /v3/api: include apiVersion so their responses are cached separately
+      const key = { user: req.user.username, apiVersion: req.apiVersion, url: req.url }
       const stringifiedKey = JSON.stringify(key)
       Logger.debug(`[ApiCacheManager] count: ${this.cache.size} size: ${this.cache.calculatedSize}`)
       const cached = this.cache.get(stringifiedKey)
