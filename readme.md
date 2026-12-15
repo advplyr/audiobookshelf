@@ -105,7 +105,7 @@ This application is built using [NodeJs](https://nodejs.org/).
 
 ### Environment Setup
 
-First, you will need to install [NodeJs](https://nodejs.org/) (version 24) and [FFmpeg](https://ffmpeg.org/).
+First, you will need to install [NodeJs](https://nodejs.org/) (version 24).
 
 Next you will need to create a `dev.js` file in the project's root directory. This contains configuration information and paths unique to your development environment. For example:
 
@@ -114,12 +114,25 @@ const Path = require('path')
 module.exports.config = {
   Port: 3333,
   ConfigPath: Path.resolve('config'),
-  MetadataPath: Path.resolve('metadata'),
-  FFmpegPath: '/usr/bin/ffmpeg',
-  FFProbePath: '/usr/bin/ffprobe',
-  SkipBinariesCheck: false
+  MetadataPath: Path.resolve('metadata')
 }
 ```
+
+All options are optional:
+
+| Option              | Description                                                                                | Default                                           |
+| ------------------- | ------------------------------------------------------------------------------------------ | ------------------------------------------------- |
+| `Port`              | Port the server listens on                                                                 | `3333`                                            |
+| `ConfigPath`        | Config folder (database, logs)                                                             | `config` in the current directory                 |
+| `MetadataPath`      | Metadata folder (covers, cache)                                                            | `metadata` in the current directory               |
+| `BackupPath`        | Backup folder                                                                              | `backups` inside `MetadataPath`                   |
+| `RouterBasePath`    | Base path the server is served under                                                       | `/audiobookshelf`                                 |
+| `ReactClientPath`   | Web client to serve                                                                        | `client-react`, fetched by `npm run fetch-client` |
+| `AllowedDevOrigins` | Hostnames other than `localhost` allowed to reach the client's Next dev server             | None                                              |
+| `FFmpegPath`        | Path to an existing `ffmpeg` binary                                                        | `ffmpeg` 5.1, downloaded on first run             |
+| `FFProbePath`       | Path to an existing `ffprobe` binary                                                       | `ffprobe` 5.1, downloaded on first run            |
+| `NunicodePath`      | Path to an existing nunicode SQLite extension                                              | `libnusqlite3` 1.2, downloaded on first run       |
+| `SkipBinariesCheck` | Skip finding and downloading the binaries. `FFmpegPath` and `FFProbePath` must then be set | `false`                                           |
 
 You are now ready to install the server packages and fetch the web client:
 
