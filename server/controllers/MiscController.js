@@ -331,6 +331,24 @@ class MiscController {
   }
 
   /**
+   * POST: /api/socket-ticket
+   * Short-lived ticket for the socket `auth` event, so web clients do not need their access token in page scripts
+   *
+   * @this {import('../routers/ApiRouter')}
+   *
+   * @param {RequestWithUser} req
+   * @param {Response} res
+   */
+  createSocketTicket(req, res) {
+    const ticket = this.auth.tokenManager.generateSocketTicket(req.user)
+    if (!ticket) {
+      return res.sendStatus(500)
+    }
+    res.set('Cache-Control', 'no-store')
+    res.json({ ticket })
+  }
+
+  /**
    * GET: /api/tags
    * Get all tags
    *
