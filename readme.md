@@ -103,71 +103,23 @@ Thank you to [Weblate](https://hosted.weblate.org/engage/audiobookshelf/) for ho
 
 This application is built using [NodeJs](https://nodejs.org/).
 
-### Dev Container Setup
+### Environment Setup
 
-The easiest way to begin developing this project is to use a dev container. An introduction to dev containers in VSCode can be found [here](https://code.visualstudio.com/docs/devcontainers/containers).
+First, you will need to install [NodeJs](https://nodejs.org/) (version 24) and [FFmpeg](https://ffmpeg.org/).
 
-Required Software:
+Next you will need to create a `dev.js` file in the project's root directory. This contains configuration information and paths unique to your development environment. For example:
 
-- [Docker Desktop](https://www.docker.com/products/docker-desktop/)
-- [VSCode](https://code.visualstudio.com/download)
-
-_Note, it is possible to use other container software than Docker and IDEs other than VSCode. However, this setup is more complicated and not covered here._
-
-<div>
-<details>
-<summary>Install the required software on Windows with <a href=(https://docs.microsoft.com/en-us/windows/package-manager/winget/#production-recommended)>winget</a></summary>
-
-<p>
-Note: This requires a PowerShell prompt with winget installed.  You should be able to copy and paste the code block to install.  If you use an elevated PowerShell prompt, UAC will not pop up during the installs.
-
-```PowerShell
-winget install -e --id Docker.DockerDesktop; `
-winget install -e --id Microsoft.VisualStudioCode
+```js
+const Path = require('path')
+module.exports.config = {
+  Port: 3333,
+  ConfigPath: Path.resolve('config'),
+  MetadataPath: Path.resolve('metadata'),
+  FFmpegPath: '/usr/bin/ffmpeg',
+  FFProbePath: '/usr/bin/ffprobe',
+  SkipBinariesCheck: false
+}
 ```
-
-</p>
-</details>
-</div>
-
-<div>
-<details>
-<summary>Install the required software on MacOS with <a href=(https://snapcraft.io/)>homebrew</a></summary>
-
-<p>
-
-```sh
-brew install --cask docker visual-studio-code
-```
-
-</p>
-</details>
-</div>
-
-<div style="padding-bottom: 1em">
-<details>
-<summary>Install the required software on Linux with <a href=(https://brew.sh/)>snap</a></summary>
-
-<p>
-
-```sh
-sudo snap install docker; \
-sudo snap install code --classic
-```
-
-</p>
-</details>
-</div>
-
-After installing these packages, you can now install the [Remote Development](https://marketplace.visualstudio.com/items?itemName=ms-vscode-remote.vscode-remote-extensionpack) extension for VSCode. After installing this extension open the command pallet (`ctrl+shift+p` or `cmd+shift+p`) and select the command `>Dev Containers: Rebuild and Reopen in Container`. This will cause the development environment container to be built and launched.
-
-You are now ready to start development!
-
-### Manual Environment Setup
-
-If you don't want to use the dev container, you can still develop this project. First, you will need to install [NodeJs](https://nodejs.org/) (version 24) and [FFmpeg](https://ffmpeg.org/).
-
-Next you will need to create a `dev.js` file in the project's root directory. This contains configuration information and paths unique to your development environment. You can find an example of this file in `.devcontainer/dev.js`.
 
 You are now ready to install the server packages and fetch the web client:
 
@@ -180,7 +132,7 @@ npm run fetch-client
 
 ### Development Commands
 
-After setting up your development environment, either using the dev container or using your own custom environment, the following commands will help you run the server and client.
+After setting up your development environment, the following commands will help you run the server and client.
 
 To run the server, you can use the command `npm run dev`. This will compile the server and serve the client fetched by `npm run fetch-client`. Server changes are compiled and restarted automatically. By default the server runs at `localhost:3333`, though the port can be configured in `dev.js`.
 
