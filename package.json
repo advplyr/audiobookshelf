@@ -6,8 +6,9 @@
   "description": "Self-hosted audiobook and podcast server",
   "main": "dist-server/index.js",
   "scripts": {
-    "build:server": "tsc -p tsconfig.server.json",
-    "dev": "nodemon --watch server --watch index.js --watch test --watch dev.js --ext js,ts --exec \"npm run build:server && node dist-server/index.js\" -- --dev",
+    "build:server": "npm run clean && tsc -p tsconfig.server.json",
+    "dev": "npm run clean && nodemon --watch server --watch index.js --watch test --watch dev.js --ext js,ts --exec \"tsc -p tsconfig.server.json && node dist-server/index.js\" -- --dev",
+    "clean": "node -e \"require('fs').rmSync('dist-server', { recursive: true, force: true })\"",
     "start": "node dist-server/index.js",
     "start-dev": "node dist-server/index.js --prod-with-dev-env",
     "fetch-client": "node scripts/fetch-client-react-runtime.js --out client-react",
