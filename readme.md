@@ -176,7 +176,7 @@ npm ci
 npm run fetch-client
 ```
 
-`npm run fetch-client` downloads the React client runtime pinned by `clientReactRelease` in `package.json` into `client-react`. The server will not start without a client. `npm run dev` uses `client-react` by default; set `ReactClientPath` in `dev.js` to use another one. Outside of development, set the `REACT_CLIENT_PATH` environment variable.
+`npm run fetch-client` downloads the React client runtime pinned by `clientReactRelease` in `package.json` into `client-react`. The server will not start without a client. `npm run dev` uses `client-react` by default; set `ReactClientPath` in `dev.js` to use another one. Outside of development, set the `REACT_CLIENT_PATH` environment variable. Run `npm run fetch-client` again when `clientReactRelease` changes; the server logs a warning at startup if the fetched client is a different release.
 
 ### Development Commands
 
