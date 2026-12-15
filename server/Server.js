@@ -454,7 +454,12 @@ class Server {
     allowPkgWithoutInspector()
     const nextPath = Path.join(reactClientDir, 'node_modules', 'next')
     const next = require(nextPath)
-    const nextApp = next({ dev: Logger.isDev, dir: '.' })
+    // A client checkout (with src/) runs in Next dev mode for hot reload. A prebuilt runtime,
+    // such as the one fetched by `npm run fetch-client`, has no sources and must run in
+    // production mode even when the server is in development.
+    const nextDev = Logger.isDev && (await fs.pathExists(Path.join(reactClientDir, 'src')))
+    Logger.info(`[Server] Serving React client in Next ${nextDev ? 'dev' : 'production'} mode`)
+    const nextApp = next({ dev: nextDev, dir: '.' })
     const handle = nextApp.getRequestHandler()
     await nextApp.prepare()
     const nextBasePath = getPreparedNextBasePath(nextApp)
