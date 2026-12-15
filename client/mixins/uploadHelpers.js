@@ -1,5 +1,15 @@
 import Path from 'path'
 
+// An archive is a complete book, even when selected alongside loose tracks or
+// other archives in the same folder. Use its basename as the editable title.
+function collectZipBook(file, mediaType, books) {
+  if (mediaType !== 'book' || Path.extname(file.name).toLowerCase() !== '.zip') return false
+  file.filetype = 'zip'
+  file.filepath = file.name
+  books.push({ itemFiles: [file], otherFiles: [], ignoredFiles: [] })
+  return true
+}
+
 export default {
   data() {
     return {
@@ -94,7 +104,8 @@ export default {
         }
       }
     },
-    getFilesDropped(dataTransferItems) {
+    getFilesDropped(dataTransferItems, mediaType) {
+      const zipBooks = []
       var treemap = {
         path: '/',
         items: []
@@ -103,9 +114,11 @@ export default {
         return new Promise((resolve) => {
           if (item.isFile) {
             item.file((file) => {
-              file.filepath = currtreemap.path + file.name //save full path
-              file.filetype = checkFileType(file.name)
-              currtreemap.items.push(file)
+              if (!collectZipBook(file, mediaType, zipBooks)) {
+                file.filepath = currtreemap.path + file.name //save full path
+                file.filetype = checkFileType(file.name)
+                currtreemap.items.push(file)
+              }
               resolve(file)
             })
           } else if (item.isDirectory) {
@@ -144,7 +157,7 @@ export default {
           entriesPromises.push(filetree)
         }
         Promise.all(entriesPromises).then(() => {
-          resolve(treemap.items)
+          resolve({ files: treemap.items, zipBooks })
         })
       })
     },
@@ -201,10 +214,11 @@ export default {
       return this.cleanBook(item, index)
     },
     async getItemsFromDataTransferItems(dataTransferItems, mediaType) {
-      var files = await this.getFilesDropped(dataTransferItems)
-      if (!files || !files.length) return { error: 'No files found ' }
+      const { files, zipBooks } = await this.getFilesDropped(dataTransferItems, mediaType)
+      if (!files.length && !zipBooks.length) return { error: 'No files found ' }
 
       var itemData = this.fileTreeToItems(files, mediaType)
+      itemData.items.push(...zipBooks)
       if (!itemData.items.length && !itemData.ignoredFiles.length) {
         return { error: 'Invalid file drop' }
       }
@@ -225,12 +239,14 @@ export default {
       }
     },
     getItemsFromFilelist(filelist, mediaType) {
+      const zipBooks = []
       var ignoredFiles = []
       var otherFiles = []
 
       var itemMap = {}
 
       filelist.forEach((file) => {
+        if (collectZipBook(file, mediaType, zipBooks)) return
         var filetype = this.checkFileType(file.name)
         if (!filetype) ignoredFiles.push(file)
         else {
@@ -277,6 +293,7 @@ export default {
       } else {
         items = Object.values(itemMap).map((i) => this.cleanItem(i, mediaType, index++))
       }
+      zipBooks.forEach((book) => items.push(this.cleanBook(book, index++)))
 
       return {
         items,

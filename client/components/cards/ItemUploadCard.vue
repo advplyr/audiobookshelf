@@ -64,12 +64,12 @@
     <div v-if="isNonInteractable" class="absolute top-0 left-0 w-full h-full bg-black/50 flex items-center justify-center z-20">
       <ui-loading-indicator>
         <div class="mb-4">
-          <span class="text-lg font-medium text-white">
+          <span class="text-lg font-medium text-white" aria-live="polite">
             {{ nonInteractionLabel }}
           </span>
         </div>
 
-        <div v-if="isUploading" class="w-64 mx-auto mb-2">
+        <div v-if="isUploading && (!uploadProgress.extracting || uploadProgress.total)" :key="uploadProgress.extracting" class="w-64 mx-auto mb-2">
           <div class="flex items-center justify-center mb-2">
             <span class="text-sm font-medium text-white/60 text-center w-full">
               {{ uploadProgressText }}
@@ -133,14 +133,14 @@ export default {
     },
     nonInteractionLabel() {
       if (this.isUploading) {
-        return this.$strings.MessageUploading
+        return this.uploadProgress.extracting ? this.$strings.MessageExtracting : this.$strings.MessageUploading
       } else if (this.isFetchingMetadata) {
         return this.$strings.LabelFetchingMetadata
       }
     },
     uploadProgressPercent() {
       if (this.uploadProgress.total === 0) return 0
-      return Math.min(100, Math.round((this.uploadProgress.loaded / this.uploadProgress.total) * 100))
+      return Math.min(100, Math.floor((this.uploadProgress.loaded / this.uploadProgress.total) * 100))
     },
     uploadProgressText() {
       const loaded = this.$bytesPretty(this.uploadProgress.loaded)
@@ -163,7 +163,10 @@ export default {
     },
     setUploadProgress(progress) {
       if (this.isUploading && progress) {
+        // The last browser upload event can arrive after the server starts extracting.
+        if (this.uploadProgress.extracting && !progress.extracting) return
         this.uploadProgress = {
+          extracting: !!progress.extracting,
           loaded: progress.loaded || 0,
           total: progress.total || 0
         }
