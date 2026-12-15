@@ -23,7 +23,7 @@ if [ -f package.json ]; then
     npm ci
 fi
 
-# Install packages and build the client
-if [ -f client/package.json ]; then
-    (cd client; npm ci; npm run generate)
+# Fetch the pinned React client runtime into client-react (the dev server uses it by default)
+if [ ! -d client-react ]; then
+    npm run fetch-client
 fi

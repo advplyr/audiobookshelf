@@ -30,7 +30,13 @@ if (isDev || options['prod-with-dev-env']) {
   if (devEnv.SkipBinariesCheck) process.env.SKIP_BINARIES_CHECK = '1'
   if (devEnv.AllowIframe) process.env.ALLOW_IFRAME = '1'
   if (devEnv.BackupPath) process.env.BACKUP_PATH = devEnv.BackupPath
-  if (devEnv.ReactClientPath) process.env.REACT_CLIENT_PATH = devEnv.ReactClientPath
+  if (devEnv.ReactClientPath) {
+    process.env.REACT_CLIENT_PATH = devEnv.ReactClientPath
+  } else if (!process.env.REACT_CLIENT_PATH) {
+    // Default to the runtime fetched by `npm run fetch-client`
+    const fetchedClientPath = Path.join(global.appRoot, 'client-react')
+    if (require('fs').existsSync(fetchedClientPath)) process.env.REACT_CLIENT_PATH = fetchedClientPath
+  }
   if (devEnv.AllowedDevOrigins) {
     process.env.ALLOWED_DEV_ORIGINS = Array.isArray(devEnv.AllowedDevOrigins) ? devEnv.AllowedDevOrigins.join(',') : String(devEnv.AllowedDevOrigins)
   }

@@ -446,7 +446,7 @@ class Server {
     // and pass a relative dir.
     const ReactClientPath = process.env.REACT_CLIENT_PATH
     if (!String(ReactClientPath || '').trim()) {
-      throw new Error('REACT_CLIENT_PATH is required')
+      throw new Error('REACT_CLIENT_PATH is required. Set it to a React client runtime, or in development run `npm run fetch-client`.')
     }
     const reactClientDir = Path.resolve(ReactClientPath)
     process.chdir(reactClientDir)

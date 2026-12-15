@@ -8,6 +8,7 @@
 /media/
 /metadata/
 /plugins/
+/client-react/
 /client/.nuxt/
 /client/dist/
 /dist/
