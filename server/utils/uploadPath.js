@@ -13,6 +13,8 @@ const UPLOAD_ERROR_CODE = {
   pathExists: 'UPLOAD_PATH_EXISTS',
   libraryItemExists: 'UPLOAD_LIBRARY_ITEM_EXISTS',
   duplicateFileName: 'UPLOAD_DUPLICATE_FILENAME',
+  invalidZip: 'UPLOAD_INVALID_ZIP',
+  zipTooLarge: 'UPLOAD_ZIP_TOO_LARGE',
   folderNotWritable: 'UPLOAD_FOLDER_NOT_WRITABLE'
 }
 const UPLOAD_PATH_EXISTS_MESSAGE = 'File already exists'
