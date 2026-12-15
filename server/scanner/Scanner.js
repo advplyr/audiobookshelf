@@ -256,7 +256,7 @@ class Scanner {
               lastFirst: Database.authorModel.getLastFirst(authorName),
               libraryId: libraryItem.libraryId
             })
-            SocketAuthority.emitter('author_added', author.toOldJSON())
+            SocketAuthority.libraryEmitter('author_added', author.toOldJSON(), author.libraryId)
             // Update filter data
             Database.addAuthorToFilterData(libraryItem.libraryId, author.name, author.id)
           }
@@ -329,7 +329,7 @@ class Scanner {
             if (seriesCreated) {
               // Update filter data
               Database.addSeriesToFilterData(libraryItem.libraryId, seriesItem.name, seriesItem.id)
-              SocketAuthority.emitter('series_added', seriesItem.toOldJSON())
+              SocketAuthority.libraryEmitter('series_added', seriesItem.toOldJSON(), seriesItem.libraryId)
             }
           }
           let bookSeries

@@ -176,13 +176,13 @@ class AuthorController {
       // Remove old author
       const oldAuthorJSON = req.author.toOldJSON()
       await req.author.destroy()
-      SocketAuthority.emitter('author_removed', oldAuthorJSON)
+      SocketAuthority.libraryEmitter('author_removed', oldAuthorJSON, oldAuthorJSON.libraryId)
       // Update filter data
       Database.removeAuthorFromFilterData(oldAuthorJSON.libraryId, oldAuthorJSON.id)
 
       // Send updated num books for merged author
       const numBooks = await Database.bookAuthorModel.getCountForAuthor(existingAuthor.id)
-      SocketAuthority.emitter('author_updated', existingAuthor.toOldJSONExpanded(numBooks))
+      SocketAuthority.libraryEmitter('author_updated', existingAuthor.toOldJSONExpanded(numBooks), existingAuthor.libraryId)
 
       res.json({
         author: existingAuthor.toOldJSON(),
@@ -231,7 +231,7 @@ class AuthorController {
         numBooksForAuthor = await Database.bookAuthorModel.getCountForAuthor(req.author.id)
       }
 
-      SocketAuthority.emitter('author_updated', req.author.toOldJSONExpanded(numBooksForAuthor))
+      SocketAuthority.libraryEmitter('author_updated', req.author.toOldJSONExpanded(numBooksForAuthor), req.author.libraryId)
     }
 
     res.json({
@@ -266,7 +266,7 @@ class AuthorController {
       await libraryItem.saveMetadataFile()
     }
 
-    SocketAuthority.emitter('author_removed', req.author.toOldJSON())
+    SocketAuthority.libraryEmitter('author_removed', req.author.toOldJSON(), req.author.libraryId)
 
     // Update filter data
     Database.removeAuthorFromFilterData(req.author.libraryId, req.author.id)
@@ -314,7 +314,7 @@ class AuthorController {
     await req.author.save()
 
     const numBooks = await Database.bookAuthorModel.getCountForAuthor(req.author.id)
-    SocketAuthority.emitter('author_updated', req.author.toOldJSONExpanded(numBooks))
+    SocketAuthority.libraryEmitter('author_updated', req.author.toOldJSONExpanded(numBooks), req.author.libraryId)
     res.json({
       author: req.author.toOldJSON()
     })
@@ -339,7 +339,7 @@ class AuthorController {
     await req.author.save()
 
     const numBooks = await Database.bookAuthorModel.getCountForAuthor(req.author.id)
-    SocketAuthority.emitter('author_updated', req.author.toOldJSONExpanded(numBooks))
+    SocketAuthority.libraryEmitter('author_updated', req.author.toOldJSONExpanded(numBooks), req.author.libraryId)
     res.json({
       author: req.author.toOldJSON()
     })
@@ -393,7 +393,7 @@ class AuthorController {
       await req.author.save()
 
       const numBooks = await Database.bookAuthorModel.getCountForAuthor(req.author.id)
-      SocketAuthority.emitter('author_updated', req.author.toOldJSONExpanded(numBooks))
+      SocketAuthority.libraryEmitter('author_updated', req.author.toOldJSONExpanded(numBooks), req.author.libraryId)
     }
 
     res.json({
