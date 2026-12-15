@@ -13,7 +13,7 @@
   <Category>MediaApp:Books MediaServer:Books MediaApp:Other MediaServer:Other</Category>
   <WebUI>http://[IP]:[PORT:80]</WebUI>
   <TemplateURL>https://raw.githubusercontent.com/advplyr/docker-templates/master/audiobookshelf.xml</TemplateURL>
-  <Icon>https://github.com/advplyr/audiobookshelf/raw/master/client/static/Logo.png</Icon>
+  <Icon>https://github.com/advplyr/audiobookshelf/raw/master/images/Logo.png</Icon>
   <ExtraParams/>
   <PostArgs/>
   <CPUset/>

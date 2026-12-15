@@ -8,7 +8,7 @@ const fs = require('./libs/fsExtra')
 const cookieParser = require('cookie-parser')
 const axios = require('axios')
 
-const { version } = require('../package.json')
+const { version, clientReactRelease } = require('../package.json')
 
 // Utils
 const is = require('./libs/requestIp/isJs')
@@ -446,15 +446,35 @@ class Server {
     // and pass a relative dir.
     const ReactClientPath = process.env.REACT_CLIENT_PATH
     if (!String(ReactClientPath || '').trim()) {
-      throw new Error('REACT_CLIENT_PATH is required')
+      throw new Error('REACT_CLIENT_PATH is required. Set it to a React client runtime, or in development run `npm run fetch-client`.')
     }
     const reactClientDir = Path.resolve(ReactClientPath)
     process.chdir(reactClientDir)
-    Logger.info(`Using React client at ${reactClientDir}`)
+    // A client checkout has src/. A prebuilt runtime, such as the one fetched by
+    // `npm run fetch-client`, has no sources.
+    const isClientCheckout = await fs.pathExists(Path.join(reactClientDir, 'src'))
+    if (isClientCheckout) {
+      Logger.info(`Using React client checkout at ${reactClientDir}`)
+    } else {
+      let clientRelease = null
+      try {
+        const clientPackage = JSON.parse(await fs.readFile(Path.join(reactClientDir, 'package.json'), 'utf8'))
+        if (clientPackage.version) clientRelease = `v${clientPackage.version}`
+      } catch {}
+      Logger.info(`Using React client ${clientRelease || '(unknown version)'} at ${reactClientDir}`)
+      // In development, a fetched client goes out of date when a pull bumps the pinned release
+      if (Logger.isDev && clientRelease && clientRelease !== clientReactRelease) {
+        Logger.warn(`[Server] React client is release ${clientRelease}, but package.json pins ${clientReactRelease}. Run \`npm run fetch-client\` to update it.`)
+      }
+    }
     allowPkgWithoutInspector()
     const nextPath = Path.join(reactClientDir, 'node_modules', 'next')
     const next = require(nextPath)
-    const nextApp = next({ dev: Logger.isDev, dir: '.' })
+    // A client checkout runs in Next dev mode for hot reload. A prebuilt runtime has no sources
+    // and must run in production mode even when the server is in development.
+    const nextDev = Logger.isDev && isClientCheckout
+    Logger.info(`[Server] Serving React client in Next ${nextDev ? 'dev' : 'production'} mode`)
+    const nextApp = next({ dev: nextDev, dir: '.' })
     const handle = nextApp.getRequestHandler()
     await nextApp.prepare()
     const nextBasePath = getPreparedNextBasePath(nextApp)
