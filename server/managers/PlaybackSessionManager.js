@@ -146,6 +146,15 @@ class PlaybackSessionManager {
         error: 'Library not found'
       }
     }
+    if (!user.checkCanAccessLibraryItem(libraryItem)) {
+      Logger.error(`[PlaybackSessionManager] User "${user.username}" attempted to sync a session for inaccessible library item "${libraryItem.id}"`)
+      return {
+        id: sessionJson.id,
+        success: false,
+        statusCode: 403,
+        error: 'User does not have access to this library item'
+      }
+    }
 
     sessionJson.userId = user.id
     sessionJson.serverVersion = serverVersion
