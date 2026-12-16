@@ -9,6 +9,7 @@ const Database = require('../Database')
 
 const zipHelpers = require('../utils/zipHelpers')
 const { reqSupportsWebp, clampPositiveInt, isUUID } = require('../utils/index')
+const globals = require('../utils/globals')
 const { ScanResult, AudioMimeType } = require('../utils/constants')
 const { getAudioMimeTypeFromExtname, encodeUriPath } = require('../utils/fileUtils')
 const LibraryItemScanner = require('../scanner/LibraryItemScanner')
@@ -414,6 +415,11 @@ class LibraryItemController {
       const coverPath = await Database.libraryItemModel.getCoverPath(libraryItemId)
       if (!coverPath || !(await fs.pathExists(coverPath))) {
         return res.sendStatus(404)
+      }
+      const coverExt = Path.extname(coverPath).slice(1).toLowerCase()
+      if (!globals.SupportedImageTypes.includes(coverExt)) {
+        Logger.warn(`[LibraryItemController] Raw cover for "${libraryItemId}" has unsupported extension "${coverExt}"`)
+        return res.sendStatus(400)
       }
       // any value
       if (global.XAccel) {
