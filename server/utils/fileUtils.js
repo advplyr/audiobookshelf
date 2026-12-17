@@ -1,4 +1,5 @@
 const axios = require('axios')
+const https = require('node:https')
 const { pipeline } = require('node:stream/promises')
 const Path = require('path')
 const ssrfFilter = require('ssrf-req-filter')
@@ -319,7 +320,7 @@ module.exports.downloadFile = (url, filepath, contentTypeFilter = null) => {
       },
       timeout: 30000,
       httpAgent: global.DisableSsrfRequestFilter?.(url) ? null : ssrfFilter(url),
-      httpsAgent: global.DisableSsrfRequestFilter?.(url) ? null : ssrfFilter(url)
+      httpsAgent: global.DisableSsrfRequestFilter?.(url) ? null : ssrfFilter.requestFilterHandler(new https.Agent())
     })
       .then((response) => {
         // Validate content type
