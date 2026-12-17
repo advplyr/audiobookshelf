@@ -198,6 +198,9 @@ module.exports = {
 
   /**
    * Get series for recent series shelf
+   * A series is recent when something happened to it in the last 60 days: the series was created,
+   * a book in it was added to the library, or this user played or read one of its books.
+   * Most recent activity first.
    * @param {import('../../models/Library')} library
    * @param {import('../../models/User')} user
    * @param {string[]} include
@@ -216,13 +219,21 @@ module.exports = {
 
     const userPermissionBookWhere = libraryItemsBookFilters.getUserPermissionBookWhereQuery(user)
 
+    // Latest of: series created, book of the series added to the library, user progress on a book of the series.
+    // Timestamps are stored as UTC strings in one format so they compare as text.
+    const recentActivityQuery = `max(
+      series.createdAt,
+      coalesce((SELECT max(li.createdAt) FROM bookSeries bs, libraryItems li WHERE bs.seriesId = series.id AND li.mediaId = bs.bookId), ''),
+      coalesce((SELECT max(mp.updatedAt) FROM bookSeries bs, mediaProgresses mp WHERE bs.seriesId = series.id AND mp.mediaItemId = bs.bookId AND mp.userId = :userId), '')
+    )`
+
     const seriesWhere = [
       {
-        libraryId: library.id,
-        createdAt: {
-          [Sequelize.Op.gte]: new Date(new Date() - 60 * 24 * 60 * 60 * 1000) // 60 days ago
-        }
-      }
+        libraryId: library.id
+      },
+      Sequelize.where(Sequelize.literal(`(${recentActivityQuery})`), {
+        [Sequelize.Op.gte]: Sequelize.literal(':recentSince')
+      })
     ]
 
     // Handle library setting to hide single book series
@@ -260,11 +271,18 @@ module.exports = {
 
     const { rows: series, count } = await Database.seriesModel.findAndCountAll({
       where: seriesWhere,
+      attributes: {
+        include: [[Sequelize.literal(`(${recentActivityQuery})`), 'recent_activity']]
+      },
       limit,
       offset: 0,
       distinct: true,
       subQuery: false,
-      replacements: userPermissionBookWhere.replacements,
+      replacements: {
+        userId: user.id,
+        recentSince: new Date(Date.now() - 60 * 24 * 60 * 60 * 1000), // 60 days ago
+        ...userPermissionBookWhere.replacements
+      },
       include: [
         {
           model: Database.bookSeriesModel,
@@ -279,7 +297,7 @@ module.exports = {
         },
         ...seriesIncludes
       ],
-      order: [['createdAt', 'DESC']]
+      order: [[Sequelize.literal('recent_activity DESC')]]
     })
 
     const allOldSeries = []
