@@ -1,3 +1,4 @@
+const crypto = require('crypto')
 const axios = require('axios')
 const ssrfFilter = require('ssrf-req-filter')
 const Ffmpeg = require('../libs/fluentFfmpeg')
@@ -48,26 +49,38 @@ async function writeConcatFile(tracks, outputPath, startTime = 0) {
 }
 module.exports.writeConcatFile = writeConcatFile
 
+const COVER_ART_EXTRACT_TIMEOUT_SECONDS = 60
+
 async function extractCoverArt(filepath, outputpath) {
   var dirname = Path.dirname(outputpath)
   await fs.ensureDir(dirname)
 
+  const tempOutputPath = Path.join(dirname, `.tmp.${process.pid}.${Date.now()}.${crypto.randomBytes(4).toString('hex')}.${Path.basename(outputpath)}`)
   return new Promise((resolve) => {
     /** @type {import('../libs/fluentFfmpeg/index').FfmpegCommand} */
-    var ffmpeg = Ffmpeg(filepath)
+    var ffmpeg = Ffmpeg(filepath, { timeout: COVER_ART_EXTRACT_TIMEOUT_SECONDS })
     ffmpeg.addOption(['-map 0:v:0', '-frames:v 1'])
-    ffmpeg.output(outputpath)
+    ffmpeg.output(tempOutputPath)
 
     ffmpeg.on('start', (cmd) => {
       Logger.debug(`[FfmpegHelpers] Extract Cover Cmd: ${cmd}`)
     })
-    ffmpeg.on('error', (err, stdout, stderr) => {
+    ffmpeg.on('error', (err) => {
       Logger.error(`[FfmpegHelpers] Extract Cover Error ${err}`)
+      fs.remove(tempOutputPath).catch(() => {})
       resolve(false)
     })
     ffmpeg.on('end', () => {
-      Logger.debug(`[FfmpegHelpers] Cover Art Extracted Successfully`)
-      resolve(outputpath)
+      fs.move(tempOutputPath, outputpath, { overwrite: true })
+        .then(() => {
+          Logger.debug(`[FfmpegHelpers] Cover Art Extracted Successfully`)
+          resolve(outputpath)
+        })
+        .catch((moveErr) => {
+          Logger.error(`[FfmpegHelpers] Failed to move extracted cover art to "${outputpath}"`, moveErr)
+          fs.remove(tempOutputPath).catch(() => {})
+          resolve(false)
+        })
     })
     ffmpeg.run()
   })
