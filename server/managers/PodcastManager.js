@@ -344,12 +344,14 @@ class PodcastManager {
 
     Logger.info(`[PodcastManager] runEpisodeCheck: "${libraryItem.media.title}" | Last check: ${new Date(lastEpisodeCheck)} | ${latestEpisodePublishedAt ? `Latest episode pubDate: ${new Date(latestEpisodePublishedAt)}` : 'No latest episode'}`)
 
-    // Use latest episode pubDate if exists OR fallback to using lastEpisodeCheck
-    //    lastEpisodeCheck will be the current time when adding a new podcast
-    const dateToCheckForEpisodesAfter = latestEpisodePublishedAt || lastEpisodeCheck
+    // Only download episodes published after both the latest episode in the library and lastEpisodeCheck.
+    //    lastEpisodeCheck is the current time when adding a new podcast. After each check it is moved forward
+    //    to the pubDate of the newest episode in the feed (see getUpdatedLastEpisodeCheck).
+    const dateToCheckForEpisodesAfter = Math.max(latestEpisodePublishedAt || 0, lastEpisodeCheck)
     Logger.debug(`[PodcastManager] runEpisodeCheck: "${libraryItem.media.title}" checking for episodes after ${new Date(dateToCheckForEpisodesAfter)}`)
 
-    const newEpisodes = await this.checkPodcastForNewEpisodes(libraryItem, dateToCheckForEpisodesAfter, libraryItem.media.maxNewEpisodesToDownload)
+    const checkResult = await this.checkPodcastForNewEpisodes(libraryItem, dateToCheckForEpisodesAfter, libraryItem.media.maxNewEpisodesToDownload)
+    const newEpisodes = checkResult?.newEpisodes || null
     Logger.debug(`[PodcastManager] runEpisodeCheck: ${newEpisodes?.length || 'N/A'} episodes found`)
 
     if (!newEpisodes) {
@@ -375,7 +377,9 @@ class PodcastManager {
       Logger.debug(`[PodcastManager] No new episodes for "${libraryItem.media.title}"`)
     }
 
-    libraryItem.media.lastEpisodeCheck = new Date()
+    if (checkResult) {
+      libraryItem.media.lastEpisodeCheck = this.getUpdatedLastEpisodeCheck(lastEpisodeCheck, checkResult.latestFeedEpisodePublishedAt)
+    }
     await libraryItem.media.save()
 
     libraryItem.changed('updatedAt', true)
@@ -391,7 +395,7 @@ class PodcastManager {
    * @param {import('../models/LibraryItem')} podcastLibraryItem
    * @param {number} dateToCheckForEpisodesAfter - Unix timestamp
    * @param {number} maxNewEpisodes
-   * @returns {Promise<import('../utils/podcastUtils').RssPodcastEpisode[]|null>}
+   * @returns {Promise<{newEpisodes: import('../utils/podcastUtils').RssPodcastEpisode[], latestFeedEpisodePublishedAt: number}|null>} null if the feed could not be checked
    */
   async checkPodcastForNewEpisodes(podcastLibraryItem, dateToCheckForEpisodesAfter, maxNewEpisodes = 3) {
     if (!podcastLibraryItem.media.feedURL) {
@@ -421,7 +425,24 @@ class PodcastManager {
       newEpisodes = newEpisodes.slice(0, maxNewEpisodes)
     }
 
-    return newEpisodes
+    const latestFeedEpisodePublishedAt = feed.episodes.reduce((latest, ep) => Math.max(latest, ep.publishedAt || 0), 0)
+
+    return { newEpisodes, latestFeedEpisodePublishedAt }
+  }
+
+  /**
+   * lastEpisodeCheck is moved forward to the pubDate of the newest episode in the feed instead of the time of the check.
+   * Using the time of the check misses episodes that show up in the feed shortly after their pubDate,
+   * e.g. an episode published at 04:00:00 that is not in the feed yet when the check runs at 04:00:05.
+   * It never moves backwards and never past the current time (feeds can contain future pubDates).
+   *
+   * @param {number} lastEpisodeCheck - Unix timestamp
+   * @param {number} latestFeedEpisodePublishedAt - Unix timestamp, 0 if unknown
+   * @returns {Date}
+   */
+  getUpdatedLastEpisodeCheck(lastEpisodeCheck, latestFeedEpisodePublishedAt) {
+    const latestPublishedAt = Math.min(latestFeedEpisodePublishedAt || 0, Date.now())
+    return new Date(Math.max(lastEpisodeCheck || 0, latestPublishedAt))
   }
 
   /**
@@ -435,7 +456,8 @@ class PodcastManager {
     const lastEpisodeCheckDate = lastEpisodeCheck > 0 ? libraryItem.media.lastEpisodeCheck : 'Never'
     Logger.info(`[PodcastManager] checkAndDownloadNewEpisodes for "${libraryItem.media.title}" - Last episode check: ${lastEpisodeCheckDate}`)
 
-    const newEpisodes = await this.checkPodcastForNewEpisodes(libraryItem, lastEpisodeCheck, maxEpisodesToDownload)
+    const checkResult = await this.checkPodcastForNewEpisodes(libraryItem, lastEpisodeCheck, maxEpisodesToDownload)
+    const newEpisodes = checkResult?.newEpisodes || null
     if (newEpisodes?.length) {
       Logger.info(`[PodcastManager] Found ${newEpisodes.length} new episodes for podcast "${libraryItem.media.title}" - starting download`)
       this.downloadPodcastEpisodes(libraryItem, newEpisodes, false)
@@ -443,7 +465,9 @@ class PodcastManager {
       Logger.info(`[PodcastManager] No new episodes found for podcast "${libraryItem.media.title}"`)
     }
 
-    libraryItem.media.lastEpisodeCheck = new Date()
+    if (checkResult) {
+      libraryItem.media.lastEpisodeCheck = this.getUpdatedLastEpisodeCheck(lastEpisodeCheck, checkResult.latestFeedEpisodePublishedAt)
+    }
     await libraryItem.media.save()
 
     libraryItem.changed('updatedAt', true)
