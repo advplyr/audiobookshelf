@@ -197,11 +197,18 @@ class MediaProgress extends Model {
         delete progressPayload.finishedAt
       } else if (!progressPayload.isFinished && this.isFinished) {
         this.finishedAt = null
-        this.extraData.progress = 0
-        this.currentTime = 0
-        this.changed('extraData', true)
         delete progressPayload.finishedAt
-        delete progressPayload.currentTime
+        const hasExplicitCurrentTime = typeof progressPayload.currentTime === 'number' && Number.isFinite(progressPayload.currentTime) && progressPayload.currentTime >= 0
+        if (!hasExplicitCurrentTime) {
+          this.extraData.progress = 0
+          this.currentTime = 0
+          delete progressPayload.currentTime
+        } else {
+          const effectiveDuration = typeof progressPayload.duration === 'number' && Number.isFinite(progressPayload.duration) && progressPayload.duration > 0 ? progressPayload.duration : this.duration
+          const nextProgress = !isNullOrNaN(progressPayload.progress) ? Number(progressPayload.progress) : effectiveDuration > 0 ? progressPayload.currentTime / effectiveDuration : 0
+          this.extraData.progress = Math.min(1, Math.max(0, nextProgress))
+        }
+        this.changed('extraData', true)
       }
     } else if (!isNaN(progressPayload.progress) && progressPayload.progress !== this.progress) {
       // Old model stored progress on object
@@ -242,12 +249,12 @@ class MediaProgress extends Model {
       }
     }
 
-    if (!this.isFinished && shouldMarkAsFinished) {
+    if (!this.isFinished && shouldMarkAsFinished && progressPayload.isFinished !== false) {
       this.isFinished = true
       this.finishedAt = this.finishedAt || Date.now()
       this.extraData.progress = 1
       this.changed('extraData', true)
-    } else if (this.isFinished && this.changed('currentTime') && !shouldMarkAsFinished) {
+    } else if (this.isFinished && this.changed('currentTime') && !shouldMarkAsFinished && progressPayload.isFinished !== true) {
       this.isFinished = false
       this.finishedAt = null
     }
