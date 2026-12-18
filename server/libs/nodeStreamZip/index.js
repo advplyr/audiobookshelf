@@ -189,7 +189,12 @@ const StreamZip = function (config) {
         if (buffer.readUInt32LE(bufferPosition) === op.sig) {
           op.lastBufferPosition = bufferPosition;
           op.lastBytesRead = bytesRead;
-          op.complete();
+          // A malformed ZIP64 header can throw from this asynchronous read.
+          try {
+            op.complete();
+          } catch (error) {
+            that.emit('error', error);
+          }
           return;
         }
       }
@@ -397,7 +402,9 @@ const StreamZip = function (config) {
         if (entry.method === consts.STORED) {
           // nothing to do
         } else if (entry.method === consts.DEFLATED) {
-          entryStream = entryStream.pipe(zlib.createInflateRaw());
+          const inflate = zlib.createInflateRaw();
+          entryStream.on('error', (error) => inflate.destroy(error));
+          entryStream = entryStream.pipe(inflate);
         } else {
           return callback(new Error('Unknown compression method: ' + entry.method));
         }

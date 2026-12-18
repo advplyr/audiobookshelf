@@ -12,6 +12,7 @@ const { isObject, getTitleIgnorePrefix } = require('../utils/index')
 const ServerSettings = require('../objects/settings/ServerSettings')
 const { sanitizeFilename } = require('../utils/fileUtils')
 const uploadPath = require('../utils/uploadPath')
+const ZipUpload = require('../utils/ZipUpload')
 const { sanitize } = require('../utils/htmlSanitizer')
 
 const TaskManager = require('../managers/TaskManager')
@@ -41,7 +42,7 @@ class MiscController {
       return res.sendStatus(403)
     }
     // Flatten first. A field can be present and still hold no files.
-    const files = Object.values(req.files || {}).flat()
+    let files = Object.values(req.files || {}).flat()
     if (!files.length) {
       Logger.error('Invalid request, no files')
       return res.sendStatus(400)
@@ -63,8 +64,6 @@ class MiscController {
       author = null
     }
 
-    const filenames = files.map((file) => sanitizeFilename(file.name))
-
     const respond = (error) => {
       if (error instanceof uploadPath.UploadError) {
         Logger.warn(`[MiscController] User "${req.user.username}" upload failed (${error.statusCode}): ${error.message}`)
@@ -82,8 +81,9 @@ class MiscController {
     // The library lookup is inside the try: Express 4 does not answer a rejected async route.
     let outputDirectory
     let firstCreated = null
-    let createdOutputDirectory = true
-    let existingFiles = new Set()
+    let createdOutputDirectory = false
+    const createdFiles = []
+    let zip
     try {
       const library = await Database.libraryModel.findByIdWithFolders(libraryId)
       if (!library) {
@@ -110,21 +110,28 @@ class MiscController {
       const directoryParts = [...parentParts, sanitizedTitle]
       outputDirectory = Path.join(folder.path, ...directoryParts)
 
-      const destination = await uploadPath.assertUploadDestination(folder.path, outputDirectory, filenames, req.user, overwrite)
-      createdOutputDirectory = !destination?.directoryExists
-      existingFiles = destination?.existingFiles || new Set()
-      if (createdOutputDirectory) {
-        firstCreated = await uploadPath.createUploadDirectory(outputDirectory)
+      if (files.some((file) => Path.extname(file.name).toLowerCase() === '.zip')) {
+        if (!library.isBook || files.length !== 1) {
+          return res.status(400).send('Upload one ZIP file at a time to a book library')
+        }
+        zip = new ZipUpload(files[0])
+        files = await zip.readFiles()
       }
-    } catch (error) {
-      if (!(error instanceof uploadPath.UploadError)) {
-        Logger.error('[MiscController] Failed to upload', outputDirectory, error)
-      }
-      return respond(error)
-    }
 
-    const createdFiles = []
-    try {
+      const filenames = files.map((file) => (zip ? file.name : sanitizeFilename(file.name)))
+      const destination = await uploadPath.assertUploadDestination(folder.path, outputDirectory, filenames, req.user, overwrite)
+      const existingFiles = destination?.existingFiles || new Set()
+      if (!destination?.directoryExists) {
+        firstCreated = await uploadPath.createUploadDirectory(outputDirectory)
+        createdOutputDirectory = true
+      }
+
+      if (zip) {
+        const { uploadId } = req.body
+        const reportProgress = (loaded, total) => SocketAuthority.clientEmitter(req.user.id, 'zip_extract_progress', { uploadId, loaded, total })
+        const wantsProgress = typeof uploadId === 'string' && uploadId.length > 0 && uploadId.length <= 64
+        await zip.extract(outputDirectory, wantsProgress ? reportProgress : null)
+      }
       Logger.info(`Uploading ${files.length} files to`, outputDirectory)
       for (let i = 0; i < files.length; i++) {
         const targetPath = Path.join(outputDirectory, filenames[i])
@@ -136,18 +143,21 @@ class MiscController {
         }
         await files[i].mv(targetPath)
       }
-
-      res.sendStatus(200)
     } catch (error) {
       if (!(error instanceof uploadPath.UploadError)) {
         Logger.error('[MiscController] Failed to upload', outputDirectory, error)
       }
-      await uploadPath.rollbackFailedUpload(outputDirectory, firstCreated, createdOutputDirectory, createdFiles)
+      if (createdOutputDirectory || createdFiles.length) {
+        await uploadPath.rollbackFailedUpload(outputDirectory, firstCreated, createdOutputDirectory, createdFiles)
+      }
       if (error instanceof uploadPath.UploadError) return respond(error)
       const notWritable = uploadPath.notWritableUploadError(error)
       if (notWritable) return respond(notWritable)
       return res.sendStatus(500)
+    } finally {
+      if (zip) await zip.close()
     }
+    res.sendStatus(200)
   }
   /**
    * GET: /api/tasks
