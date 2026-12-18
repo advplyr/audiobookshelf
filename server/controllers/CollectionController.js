@@ -143,14 +143,25 @@ class CollectionController {
   async update(req, res) {
     let wasUpdated = false
 
+    // Validation (same rules as create)
+    if (req.body.description !== undefined && req.body.description !== null && typeof req.body.description !== 'string') {
+      return res.status(400).send('Invalid collection description')
+    }
+    let nameCleaned = null
+    if (req.body.name !== undefined && typeof req.body.name === 'string') {
+      nameCleaned = htmlSanitizer.stripAllTags(req.body.name)
+      if (!nameCleaned) {
+        return res.status(400).send('Invalid collection name')
+      }
+    }
+
     // Update description and name if defined
     const collectionUpdatePayload = {}
     if (req.body.description !== undefined && req.body.description !== req.collection.description) {
       collectionUpdatePayload.description = req.body.description
       wasUpdated = true
     }
-    if (req.body.name !== undefined && typeof req.body.name === 'string') {
-      const nameCleaned = htmlSanitizer.stripAllTags(req.body.name)
+    if (nameCleaned !== null) {
       if (nameCleaned !== req.collection.name) {
         collectionUpdatePayload.name = nameCleaned
         wasUpdated = true

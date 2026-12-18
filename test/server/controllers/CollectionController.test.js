@@ -72,6 +72,60 @@ describe('CollectionController', () => {
     expect(links).to.have.lengthOf(1)
   })
 
+  describe('update', () => {
+    const createRes = () => ({
+      statusCode: null,
+      body: null,
+      status(code) {
+        this.statusCode = code
+        return this
+      },
+      send(body) {
+        this.body = body
+        return this
+      },
+      json(body) {
+        this.body = body
+        return this
+      }
+    })
+
+    for (const name of ['', '<b></b>']) {
+      it(`rejects a name that is empty after sanitizing (${JSON.stringify(name)})`, async () => {
+        const res = createRes()
+
+        await CollectionController.update({ body: { name }, collection, user: { id: 'user-id' } }, res)
+
+        expect(res.statusCode).to.equal(400)
+        await collection.reload()
+        expect(collection.name).to.equal('Test Collection')
+      })
+    }
+
+    it('rejects a description that is not a string', async () => {
+      const res = createRes()
+
+      await CollectionController.update({ body: { description: 123 }, collection, user: { id: 'user-id' } }, res)
+
+      expect(res.statusCode).to.equal(400)
+      await collection.reload()
+      expect(collection.description).to.equal(null)
+    })
+
+    it('updates name and clears description', async () => {
+      await collection.update({ description: 'Old description' })
+      sinon.stub(collection, 'getOldJsonExpanded').resolves(null)
+      const res = createRes()
+
+      await CollectionController.update({ body: { name: '<b>New Name</b>', description: null }, collection, user: { id: 'user-id' } }, res)
+
+      expect(res.statusCode).to.equal(null)
+      await collection.reload()
+      expect(collection.name).to.equal('New Name')
+      expect(collection.description).to.equal(null)
+    })
+  })
+
   it('does not throw when a batch includes a book already in the collection', async () => {
     const book = await Database.bookModel.create({ title: 'Second Book', audioFiles: [], tags: [], narrators: [], genres: [], chapters: [] })
     const secondItem = await Database.libraryItemModel.create({
