@@ -530,10 +530,22 @@ describe('search', () => {
       })
 
       it('should return 1.0 for ASIN results', async () => {
-        const bookResults = [{ duration: 10, title: 'The Great Novel', author: 'John Doe' }]
+        const bookResults = [{ duration: 10, title: 'The Great Novel', author: 'John Doe', asin: 'B000F28ZJ4' }]
         runSearchStub.resolves(bookResults)
         const results = await bookFinder.search(libraryItemPerfectDuration, provider, 'B000F28ZJ4', null)
         expect(results[0].matchConfidence).to.be.closeTo(1.0, 0.001)
+      })
+
+      it('should not return 1.0 for a 10-character title whose results do not carry it as ASIN', async () => {
+        const bookResults = [
+          { duration: 10, title: 'Foundation', author: 'Isaac Asimov', asin: 'B0B82S4P5J' },
+          { duration: 40, title: 'Foundation', author: 'Isaac Asimov', asin: 'B0BP2WMQ4G' }
+        ]
+        runSearchStub.resolves(bookResults)
+        const results = await bookFinder.search(libraryItemPerfectDuration, provider, 'Foundation', 'Isaac Asimov')
+        // duration diff 0 -> regular full score; duration diff 30 min -> durationScore 0
+        expect(results[0].matchConfidence).to.be.closeTo(1.0, 0.001)
+        expect(results[1].matchConfidence).to.be.closeTo(W_TITLE * 1.0 + W_AUTHOR * 1.0, 0.001)
       })
 
       it('should return 1.0 when author matches one of the book authors', async () => {

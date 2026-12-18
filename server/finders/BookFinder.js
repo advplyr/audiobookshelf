@@ -460,8 +460,9 @@ class BookFinder {
    * @returns {number|null} - Match confidence score or null if not applicable
    */
   calculateMatchConfidence(book, libraryItemDurationMinutes, actualTitleQuery, actualAuthorQuery, isTitleAsin) {
-    // ASIN results are always a match
-    if (isTitleAsin) return 1.0
+    // A title that looks like an ASIN is only a match if the result carries that ASIN.
+    // Plain 10-character words (e.g. "Foundation") also pass isValidASIN.
+    if (isTitleAsin && book.asin?.toUpperCase() === actualTitleQuery?.trim().toUpperCase()) return 1.0
 
     let durationScore
     if (libraryItemDurationMinutes && typeof book.duration === 'number') {
