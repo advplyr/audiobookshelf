@@ -71,6 +71,8 @@ paths:
     $ref: './controllers/PodcastController.yaml#/paths/~1api~1podcasts~1{id}~1search-episode'
   /api/podcasts/{id}/download-episodes:
     $ref: './controllers/PodcastController.yaml#/paths/~1api~1podcasts~1{id}~1download-episodes'
+  /api/podcasts/{id}/episodes:
+    $ref: './controllers/PodcastController.yaml#/paths/~1api~1podcasts~1{id}~1episodes'
   /api/podcasts/{id}/match-episodes:
     $ref: './controllers/PodcastController.yaml#/paths/~1api~1podcasts~1{id}~1match-episodes'
   /api/podcasts/{id}/episode/{episodeId}:

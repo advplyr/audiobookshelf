@@ -4,6 +4,7 @@ const sinon = require('sinon')
 
 const Database = require('../../../server/Database')
 const PodcastController = require('../../../server/controllers/PodcastController')
+const PodcastManager = require('../../../server/managers/PodcastManager')
 const Logger = require('../../../server/Logger')
 const SocketAuthority = require('../../../server/SocketAuthority')
 const fs = require('../../../server/libs/fsExtra')
@@ -973,5 +974,330 @@ describe('PodcastController batch episode endpoints', () => {
       expect(res.send.calledOnceWith('Download failed')).to.be.true
       expect(Logger.error.calledOnce).to.be.true
     })
+  })
+})
+
+describe('PodcastController.getFeedEpisodes', () => {
+  let library
+  let libraryFolder
+  let podcast
+  let podcastItem
+  let downloadedEpisode
+  let user
+
+  function createFakeRes() {
+    return {
+      status: sinon.stub().returnsThis(),
+      send: sinon.spy(),
+      sendStatus: sinon.spy(),
+      json: sinon.spy()
+    }
+  }
+
+  function createAudioFile(filename, filePath, ino = '1') {
+    return {
+      ino,
+      duration: 120,
+      metadata: {
+        filename,
+        path: filePath,
+        size: 1024
+      }
+    }
+  }
+
+  beforeEach(async () => {
+    global.ServerSettings = {}
+    Database.sequelize = new Sequelize({ dialect: 'sqlite', storage: ':memory:', logging: false })
+    Database.sequelize.uppercaseFirst = (str) => (str ? `${str[0].toUpperCase()}${str.substr(1)}` : '')
+    await Database.buildModels()
+
+    sinon.stub(Logger, 'info')
+    sinon.stub(Logger, 'debug')
+    sinon.stub(Logger, 'warn')
+    sinon.stub(Logger, 'error')
+
+    library = await Database.libraryModel.create({ name: 'Podcasts', mediaType: 'podcast' })
+    libraryFolder = await Database.libraryFolderModel.create({ path: '/podcasts', libraryId: library.id })
+    podcast = await Database.podcastModel.create({ title: 'Feed Podcast', explicit: false, tags: [], genres: [], feedURL: 'https://example.com/feed.xml' })
+    podcastItem = await Database.libraryItemModel.create({
+      path: '/podcasts/feed-podcast',
+      libraryFiles: [],
+      mediaId: podcast.id,
+      mediaType: 'podcast',
+      libraryId: library.id,
+      libraryFolderId: libraryFolder.id
+    })
+
+    downloadedEpisode = await Database.podcastEpisodeModel.create({
+      title: 'Downloaded episode',
+      podcastId: podcast.id,
+      audioFile: createAudioFile('a.mp3', '/podcasts/feed-podcast/a.mp3'),
+      chapters: [],
+      extraData: {}
+    })
+
+    await Database.podcastFeedEpisodeModel.bulkCreate([
+      {
+        podcastId: podcast.id,
+        guid: 'guid-a',
+        enclosureURL: 'https://example.com/a.mp3',
+        enclosureSize: '1024',
+        enclosureType: 'audio/mpeg',
+        title: 'Episode A',
+        subtitle: 'Subtitle A',
+        description: '<p>Description A</p>',
+        publishedAt: new Date('2024-01-01T00:00:00Z'),
+        season: '1',
+        episode: '1',
+        episodeType: 'full',
+        duration: 60,
+        podcastEpisodeId: downloadedEpisode.id
+      },
+      {
+        podcastId: podcast.id,
+        guid: 'guid-b',
+        enclosureURL: 'https://example.com/b.mp3',
+        enclosureSize: '3072',
+        enclosureType: 'audio/mpeg',
+        title: 'Episode B',
+        publishedAt: new Date('2024-03-01T00:00:00Z'),
+        duration: 180
+      },
+      {
+        podcastId: podcast.id,
+        guid: 'guid-c',
+        enclosureURL: 'https://example.com/c.mp3',
+        enclosureSize: '2048',
+        enclosureType: 'audio/mpeg',
+        title: 'Episode C',
+        publishedAt: new Date('2024-02-01T00:00:00Z'),
+        duration: 120
+      }
+    ])
+
+    user = await Database.userModel.create({
+      username: 'feed-tester',
+      type: 'user',
+      isActive: true,
+      permissions: {
+        download: true,
+        update: true,
+        delete: false,
+        upload: false,
+        accessAllLibraries: true,
+        accessAllTags: true,
+        accessExplicitContent: true
+      }
+    })
+  })
+
+  afterEach(async () => {
+    sinon.restore()
+    await Database.sequelize.sync({ force: true })
+  })
+
+  async function getPodcastLibraryItem() {
+    return Database.libraryItemModel.getExpandedById(podcastItem.id)
+  }
+
+  it('returns paginated rows newest first and derives the downloaded flag from podcastEpisodeId', async () => {
+    const res = createFakeRes()
+    await PodcastController.getFeedEpisodes(
+      {
+        params: { id: podcastItem.id },
+        query: {},
+        libraryItem: await getPodcastLibraryItem()
+      },
+      res
+    )
+
+    expect(res.json.calledOnce).to.be.true
+    const body = res.json.firstCall.args[0]
+    expect(body.total).to.equal(3)
+    expect(body.page).to.equal(0)
+    expect(body.limit).to.equal(50)
+    expect(body.episodes.map((episode) => episode.title)).to.deep.equal(['Episode B', 'Episode C', 'Episode A'])
+
+    expect(body.episodes[2]).to.deep.equal({
+      id: body.episodes[2].id,
+      title: 'Episode A',
+      subtitle: 'Subtitle A',
+      description: '<p>Description A</p>',
+      publishedAt: Date.UTC(2024, 0, 1),
+      season: '1',
+      episode: '1',
+      episodeType: 'full',
+      duration: 60,
+      enclosureURL: 'https://example.com/a.mp3',
+      enclosureSize: 1024,
+      enclosureType: 'audio/mpeg',
+      guid: 'guid-a',
+      podcastEpisodeId: downloadedEpisode.id,
+      downloaded: true
+    })
+    expect(body.episodes[0].downloaded).to.be.false
+    expect(body.episodes[0].podcastEpisodeId).to.be.null
+  })
+
+  it('honours page, limit, and oldest sort', async () => {
+    const res = createFakeRes()
+    await PodcastController.getFeedEpisodes(
+      {
+        params: { id: podcastItem.id },
+        query: { page: '1', limit: '1', sort: 'oldest' },
+        libraryItem: await getPodcastLibraryItem()
+      },
+      res
+    )
+
+    const body = res.json.firstCall.args[0]
+    expect(body).to.include({ total: 3, page: 1, limit: 1 })
+    expect(body.episodes.map((episode) => episode.title)).to.deep.equal(['Episode C'])
+  })
+
+  it('clamps limit to 200', async () => {
+    const res = createFakeRes()
+    await PodcastController.getFeedEpisodes(
+      {
+        params: { id: podcastItem.id },
+        query: { limit: '500' },
+        libraryItem: await getPodcastLibraryItem()
+      },
+      res
+    )
+
+    expect(res.json.firstCall.args[0].limit).to.equal(200)
+  })
+
+  it('returns 404 for an unknown podcast', async () => {
+    const res = createFakeRes()
+    await PodcastController.getFeedEpisodes({ params: { id: 'missing' }, query: {}, libraryItem: null }, res)
+    expect(res.sendStatus.calledOnceWith(404)).to.be.true
+  })
+
+  it('returns 404 when the library item is not a podcast', async () => {
+    const res = createFakeRes()
+    await PodcastController.getFeedEpisodes({ params: { id: 'book-item' }, query: {}, libraryItem: { isPodcast: false } }, res)
+    expect(res.sendStatus.calledOnceWith(404)).to.be.true
+  })
+
+  it('returns 404 from middleware when the library item does not exist', async () => {
+    const res = createFakeRes()
+    const next = sinon.spy()
+    await PodcastController.middleware({ params: { id: 'missing' }, method: 'GET', user }, res, next)
+
+    expect(res.sendStatus.calledOnceWith(404)).to.be.true
+    expect(next.called).to.be.false
+  })
+
+  it('returns 403 from middleware when the user cannot access the podcast', async () => {
+    podcast.explicit = true
+    await podcast.save()
+    user.permissions = { ...user.permissions, accessExplicitContent: false }
+
+    const res = createFakeRes()
+    const next = sinon.spy()
+    await PodcastController.middleware({ params: { id: podcastItem.id }, method: 'GET', user }, res, next)
+
+    expect(res.sendStatus.calledOnceWith(403)).to.be.true
+    expect(next.called).to.be.false
+  })
+
+  it('returns 500 when the database query fails', async () => {
+    sinon.stub(Database.podcastFeedEpisodeModel, 'findAndCountAll').rejects(new Error('SQLITE_BUSY'))
+
+    const res = createFakeRes()
+    await PodcastController.getFeedEpisodes(
+      {
+        params: { id: podcastItem.id },
+        query: {},
+        libraryItem: await getPodcastLibraryItem()
+      },
+      res
+    )
+
+    expect(res.status.calledOnceWith(500)).to.be.true
+    expect(res.send.calledOnceWith('Failed to get episodes')).to.be.true
+    expect(Logger.error.calledOnce).to.be.true
+  })
+})
+
+describe('PodcastController.removeEpisode feed cache unlink', () => {
+  let podcastManager
+  let podcast
+  let podcastItem
+  let episode
+
+  function createFakeRes() {
+    return {
+      status: sinon.stub().returnsThis(),
+      send: sinon.spy(),
+      sendStatus: sinon.spy(),
+      json: sinon.spy()
+    }
+  }
+
+  beforeEach(async () => {
+    global.ServerSettings = {}
+    Database.sequelize = new Sequelize({ dialect: 'sqlite', storage: ':memory:', logging: false })
+    Database.sequelize.uppercaseFirst = (str) => (str ? `${str[0].toUpperCase()}${str.substr(1)}` : '')
+    await Database.buildModels()
+
+    sinon.stub(Logger, 'info')
+    sinon.stub(Logger, 'debug')
+    sinon.stub(Logger, 'warn')
+    sinon.stub(Logger, 'error')
+    sinon.stub(Database.playlistModel, 'removeMediaItemsFromPlaylists').resolves()
+    sinon.stub(Database.mediaProgressModel, 'destroy').resolves()
+    sinon.stub(libraryItemsPodcastFilters, 'clearCountCache')
+    sinon.stub(SocketAuthority, 'libraryItemEmitter')
+
+    podcastManager = new PodcastManager()
+
+    const library = await Database.libraryModel.create({ name: 'Podcasts', mediaType: 'podcast' })
+    const libraryFolder = await Database.libraryFolderModel.create({ path: '/podcasts', libraryId: library.id })
+    podcast = await Database.podcastModel.create({ title: 'Feed Podcast', explicit: false, tags: [], genres: [] })
+    podcastItem = await Database.libraryItemModel.create({
+      path: '/podcasts/feed-podcast',
+      libraryFiles: [{ ino: '1' }],
+      mediaId: podcast.id,
+      mediaType: 'podcast',
+      libraryId: library.id,
+      libraryFolderId: libraryFolder.id
+    })
+    episode = await Database.podcastEpisodeModel.create({
+      title: 'Episode A',
+      podcastId: podcast.id,
+      audioFile: { ino: '1', duration: 120, metadata: { filename: 'a.mp3', path: '/podcasts/feed-podcast/a.mp3', size: 1024 } },
+      chapters: [],
+      extraData: {}
+    })
+    await Database.podcastFeedEpisodeModel.create({
+      podcastId: podcast.id,
+      enclosureURL: 'https://example.com/a.mp3',
+      title: 'Episode A',
+      publishedAt: new Date('2024-01-01T00:00:00Z'),
+      podcastEpisodeId: episode.id
+    })
+  })
+
+  afterEach(async () => {
+    sinon.restore()
+    await Database.sequelize.sync({ force: true })
+  })
+
+  it('clears the cached row link before deleting the episode but keeps the cached row', async () => {
+    const libraryItem = await Database.libraryItemModel.getExpandedById(podcastItem.id)
+    const res = createFakeRes()
+
+    await PodcastController.removeEpisode.call({ podcastManager }, { params: { id: podcastItem.id, episodeId: episode.id }, query: {}, libraryItem, user: {} }, res)
+
+    expect(res.json.calledOnce).to.be.true
+    expect(await Database.podcastEpisodeModel.findByPk(episode.id)).to.be.null
+
+    const feedEpisode = await Database.podcastFeedEpisodeModel.findOne({ where: { enclosureURL: 'https://example.com/a.mp3' } })
+    expect(feedEpisode).to.not.be.null
+    expect(feedEpisode.podcastEpisodeId).to.be.null
   })
 })

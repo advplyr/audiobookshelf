@@ -1928,6 +1928,187 @@
         }
       }
     },
+    "/api/podcasts/{id}/episodes": {
+      "parameters": [
+        {
+          "name": "id",
+          "in": "path",
+          "description": "Podcast ID",
+          "required": true,
+          "schema": {
+            "$ref": "#/components/schemas/podcastId"
+          }
+        }
+      ],
+      "get": {
+        "summary": "Get cached podcast feed episodes",
+        "description": "Returns a paginated list of episodes cached from the podcast RSS feed.\nCached rows are kept when episodes drop out of the feed. To download one of these\nepisodes, POST a feed-shaped payload built from the cached row to\n`/api/podcasts/{id}/download-episodes`.\n",
+        "operationId": "getFeedEpisodes",
+        "tags": [
+          "Podcasts"
+        ],
+        "parameters": [
+          {
+            "name": "page",
+            "in": "query",
+            "description": "Page number, 0-indexed",
+            "required": false,
+            "schema": {
+              "type": "integer",
+              "default": 0,
+              "minimum": 0
+            }
+          },
+          {
+            "name": "limit",
+            "in": "query",
+            "description": "Number of episodes per page (max 200)",
+            "required": false,
+            "schema": {
+              "type": "integer",
+              "default": 50,
+              "minimum": 1,
+              "maximum": 200
+            }
+          },
+          {
+            "name": "sort",
+            "in": "query",
+            "description": "Sort order by published date",
+            "required": false,
+            "schema": {
+              "type": "string",
+              "enum": [
+                "newest",
+                "oldest"
+              ],
+              "default": "newest"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Successfully retrieved cached feed episodes",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "properties": {
+                    "episodes": {
+                      "type": "array",
+                      "items": {
+                        "type": "object",
+                        "properties": {
+                          "id": {
+                            "type": "string",
+                            "format": "uuid"
+                          },
+                          "title": {
+                            "type": "string",
+                            "nullable": true
+                          },
+                          "subtitle": {
+                            "type": "string",
+                            "nullable": true
+                          },
+                          "description": {
+                            "type": "string",
+                            "nullable": true
+                          },
+                          "publishedAt": {
+                            "type": "integer",
+                            "nullable": true,
+                            "description": "Published timestamp in milliseconds"
+                          },
+                          "season": {
+                            "type": "string",
+                            "nullable": true
+                          },
+                          "episode": {
+                            "type": "string",
+                            "nullable": true
+                          },
+                          "episodeType": {
+                            "type": "string",
+                            "nullable": true
+                          },
+                          "duration": {
+                            "type": "integer",
+                            "nullable": true,
+                            "description": "Duration in seconds"
+                          },
+                          "enclosureURL": {
+                            "type": "string"
+                          },
+                          "enclosureSize": {
+                            "type": "integer",
+                            "nullable": true
+                          },
+                          "enclosureType": {
+                            "type": "string",
+                            "nullable": true
+                          },
+                          "guid": {
+                            "type": "string",
+                            "nullable": true
+                          },
+                          "podcastEpisodeId": {
+                            "type": "string",
+                            "format": "uuid",
+                            "nullable": true,
+                            "description": "ID of the downloaded podcast episode, if downloaded"
+                          },
+                          "downloaded": {
+                            "type": "boolean"
+                          }
+                        }
+                      },
+                      "example": [
+                        {
+                          "id": "7d1e8f26-4b8a-4d4e-9f6a-2c3b4d5e6f70",
+                          "title": "Episode 42",
+                          "subtitle": "The one about caching",
+                          "description": "<p>Episode description</p>",
+                          "publishedAt": 1700000000000,
+                          "season": "4",
+                          "episode": "42",
+                          "episodeType": "full",
+                          "duration": 3600,
+                          "enclosureURL": "https://example.com/episode42.mp3",
+                          "enclosureSize": 57600000,
+                          "enclosureType": "audio/mpeg",
+                          "guid": "episode-42",
+                          "podcastEpisodeId": null,
+                          "downloaded": false
+                        }
+                      ]
+                    },
+                    "total": {
+                      "type": "integer"
+                    },
+                    "page": {
+                      "type": "integer"
+                    },
+                    "limit": {
+                      "type": "integer"
+                    }
+                  }
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "Forbidden, user cannot access this podcast"
+          },
+          "404": {
+            "description": "Podcast not found"
+          },
+          "500": {
+            "description": "Server error"
+          }
+        }
+      }
+    },
     "/api/podcasts/{id}/match-episodes": {
       "parameters": [
         {

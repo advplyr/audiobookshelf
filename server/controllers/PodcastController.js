@@ -904,6 +904,73 @@ class PodcastController {
   }
 
   /**
+   * GET: /api/podcasts/:id/episodes
+   *
+   * Paginated list of episodes cached from the podcast RSS feed.
+   *
+   * There is deliberately no download route for cached episodes. A client downloads one by
+   * POSTing the existing /api/podcasts/:id/download-episodes endpoint with a feed-shaped
+   * payload built from the cached row, matching the contract in
+   * server/objects/PodcastEpisodeDownload.js (setData):
+   *   { enclosure: { url, type, length }, title, season, episode, episodeType, publishedAt, guid }
+   *
+   * Read access is enforced by PodcastController.middleware.
+   *
+   * @param {RequestWithLibraryItem} req
+   * @param {Response} res
+   */
+  async getFeedEpisodes(req, res) {
+    if (!req.libraryItem?.isPodcast) {
+      Logger.error(`[PodcastController] getFeedEpisodes item ${req.params.id} is not a podcast`)
+      return res.sendStatus(404)
+    }
+
+    const page = Math.max(0, parseInt(req.query.page, 10) || 0)
+    const limit = Math.min(200, Math.max(1, parseInt(req.query.limit, 10) || 50))
+    const sort = req.query.sort === 'oldest' ? 'ASC' : 'DESC'
+
+    try {
+      const { count, rows } = await Database.podcastFeedEpisodeModel.findAndCountAll({
+        where: {
+          podcastId: req.libraryItem.media.id
+        },
+        order: [
+          ['publishedAt', sort],
+          ['id', 'ASC']
+        ],
+        offset: page * limit,
+        limit
+      })
+
+      res.json({
+        episodes: rows.map((row) => ({
+          id: row.id,
+          title: row.title,
+          subtitle: row.subtitle,
+          description: row.description,
+          publishedAt: row.publishedAt ? row.publishedAt.valueOf() : null,
+          season: row.season,
+          episode: row.episode,
+          episodeType: row.episodeType,
+          duration: row.duration,
+          enclosureURL: row.enclosureURL,
+          enclosureSize: row.enclosureSize !== null ? Number(row.enclosureSize) : null,
+          enclosureType: row.enclosureType,
+          guid: row.guid,
+          podcastEpisodeId: row.podcastEpisodeId,
+          downloaded: !!row.podcastEpisodeId
+        })),
+        total: count,
+        page,
+        limit
+      })
+    } catch (error) {
+      Logger.error(`[PodcastController] Failed to get feed episodes for podcast ${req.params.id}`, error)
+      return res.status(500).send('Failed to get episodes')
+    }
+  }
+
+  /**
    * GET: /api/podcasts/:id/episode/:episodeId
    *
    * @param {RequestWithLibraryItem} req
@@ -967,6 +1034,9 @@ class PodcastController {
     if (mediaProgressRemoved) {
       Logger.info(`[PodcastController] Removed ${mediaProgressRemoved} media progress for episode ${episode.id}`)
     }
+
+    // Keep the cached feed history row but clear its link to the removed episode
+    await this.podcastManager.unlinkPodcastFeedEpisode(episode.id)
 
     // Remove episode
     await episode.destroy()
