@@ -1,5 +1,5 @@
 const { DataTypes, Model } = require('sequelize')
-const { getTitlePrefixAtEnd, getTitleIgnorePrefix } = require('../utils')
+const { getTitlePrefixAtEnd, getTitleIgnorePrefix, dedupeStringsCaseInsensitive } = require('../utils')
 const Logger = require('../Logger')
 const libraryItemsPodcastFilters = require('../utils/queries/libraryItemsPodcastFilters')
 const htmlSanitizer = require('../utils/htmlSanitizer')
@@ -256,17 +256,23 @@ class Podcast extends Model {
         hasUpdates = true
       }
 
-      if (Array.isArray(payload.metadata.genres) && !payload.metadata.genres.some((item) => typeof item !== 'string') && JSON.stringify(this.genres) !== JSON.stringify(payload.metadata.genres)) {
-        this.genres = payload.metadata.genres
-        this.changed('genres', true)
-        hasUpdates = true
+      if (Array.isArray(payload.metadata.genres) && !payload.metadata.genres.some((item) => typeof item !== 'string')) {
+        const newGenres = dedupeStringsCaseInsensitive(payload.metadata.genres)
+        if (JSON.stringify(this.genres) !== JSON.stringify(newGenres)) {
+          this.genres = newGenres
+          this.changed('genres', true)
+          hasUpdates = true
+        }
       }
     }
 
-    if (Array.isArray(payload.tags) && !payload.tags.some((item) => typeof item !== 'string') && JSON.stringify(this.tags) !== JSON.stringify(payload.tags)) {
-      this.tags = payload.tags
-      this.changed('tags', true)
-      hasUpdates = true
+    if (Array.isArray(payload.tags) && !payload.tags.some((item) => typeof item !== 'string')) {
+      const newTags = dedupeStringsCaseInsensitive(payload.tags)
+      if (JSON.stringify(this.tags) !== JSON.stringify(newTags)) {
+        this.tags = newTags
+        this.changed('tags', true)
+        hasUpdates = true
+      }
     }
 
     if (payload.autoDownloadEpisodes !== undefined && payload.autoDownloadEpisodes !== this.autoDownloadEpisodes) {

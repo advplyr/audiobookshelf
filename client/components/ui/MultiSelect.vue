@@ -22,7 +22,7 @@
             <div class="flex items-center">
               <span class="font-normal ml-3 block truncate">{{ item }}</span>
             </div>
-            <span v-if="selected.includes(item)" class="text-yellow-400 absolute inset-y-0 right-0 flex items-center pr-4">
+            <span v-if="isSelected(item)" class="text-yellow-400 absolute inset-y-0 right-0 flex items-center pr-4">
               <span class="material-symbols text-xl">check</span>
             </span>
           </li>
@@ -58,7 +58,8 @@ export default {
     menuDisabled: {
       type: Boolean,
       default: false
-    }
+    },
+    caseInsensitive: Boolean
   },
   data() {
     return {
@@ -108,6 +109,16 @@ export default {
     }
   },
   methods: {
+    valuesMatch(value1, value2) {
+      if (!this.caseInsensitive) return value1 === value2
+      return String(value1).toLowerCase() === String(value2).toLowerCase()
+    },
+    getSelectedIndex(item) {
+      return this.selected.findIndex((selectedItem) => this.valuesMatch(selectedItem, item))
+    },
+    isSelected(item) {
+      return this.getSelectedIndex(item) >= 0
+    },
     editItem(item) {
       this.$emit('edit', item)
     },
@@ -239,8 +250,9 @@ export default {
       }
 
       var newSelected = null
-      if (this.selected.includes(itemValue)) {
-        newSelected = this.selected.filter((s) => s !== itemValue)
+      const selectedIndex = this.getSelectedIndex(itemValue)
+      if (selectedIndex >= 0) {
+        newSelected = this.caseInsensitive ? this.selected.filter((s, idx) => idx !== selectedIndex) : this.selected.filter((s) => s !== itemValue)
         this.$emit('removedItem', itemValue)
       } else {
         newSelected = this.selected.concat([itemValue])
@@ -278,9 +290,31 @@ export default {
       })
     },
     insertNewItem(item) {
-      if (!this.selected.includes(item)) this.selected.push(item)
-      this.$emit('input', this.selected)
-      this.$emit('newItem', item)
+      let itemToAdd = item
+      const selectedIndex = this.getSelectedIndex(itemToAdd)
+      if (selectedIndex >= 0) {
+        if (this.selected[selectedIndex] !== itemToAdd) {
+          const newSelected = []
+          this.selected.forEach((selectedItem, idx) => {
+            if (idx === selectedIndex) {
+              newSelected.push(itemToAdd)
+            } else if (!this.valuesMatch(selectedItem, itemToAdd)) {
+              newSelected.push(selectedItem)
+            }
+          })
+          this.$emit('input', newSelected)
+        } else {
+          this.$emit('input', this.selected)
+        }
+      } else {
+        if (this.caseInsensitive) {
+          const matchingItem = this.items.find((i) => this.valuesMatch(i, itemToAdd))
+          if (matchingItem) itemToAdd = matchingItem
+        }
+        this.selected.push(itemToAdd)
+        this.$emit('input', this.selected)
+      }
+      this.$emit('newItem', itemToAdd)
       this.textInput = null
       this.currentSearch = null
       this.selectedMenuItemIndex = null
@@ -291,6 +325,18 @@ export default {
       const cleaned = this.textInput.trim()
       if (!cleaned) {
         this.resetInput()
+      } else if (this.caseInsensitive) {
+        const selectedIndex = this.getSelectedIndex(cleaned)
+        if (selectedIndex >= 0 && this.selected[selectedIndex] !== cleaned) {
+          this.insertNewItem(cleaned)
+        } else {
+          const matchesItem = this.items.find((i) => this.valuesMatch(i, cleaned))
+          if (matchesItem) {
+            this.clickedOption(null, matchesItem)
+          } else {
+            this.insertNewItem(cleaned)
+          }
+        }
       } else {
         const matchesItem = this.items.find((i) => i === cleaned)
         if (matchesItem) {

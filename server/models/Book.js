@@ -1,6 +1,6 @@
 const { DataTypes, Model } = require('sequelize')
 const Logger = require('../Logger')
-const { getTitlePrefixAtEnd, getTitleIgnorePrefix } = require('../utils')
+const { getTitlePrefixAtEnd, getTitleIgnorePrefix, dedupeStringsCaseInsensitive } = require('../utils')
 const parseNameString = require('../utils/parsers/parseNameString')
 const htmlSanitizer = require('../utils/htmlSanitizer')
 const libraryItemsBookFilters = require('../utils/queries/libraryItemsBookFilters')
@@ -408,18 +408,24 @@ class Book extends Model {
       }
       const arrayOfStringsKeys = ['narrators', 'genres']
       arrayOfStringsKeys.forEach((key) => {
-        if (Array.isArray(payload.metadata[key]) && !payload.metadata[key].some((item) => typeof item !== 'string') && JSON.stringify(this[key]) !== JSON.stringify(payload.metadata[key])) {
-          this[key] = payload.metadata[key]
-          this.changed(key, true)
-          hasUpdates = true
+        if (Array.isArray(payload.metadata[key]) && !payload.metadata[key].some((item) => typeof item !== 'string')) {
+          const newValues = key === 'genres' ? dedupeStringsCaseInsensitive(payload.metadata[key]) : payload.metadata[key]
+          if (JSON.stringify(this[key]) !== JSON.stringify(newValues)) {
+            this[key] = newValues
+            this.changed(key, true)
+            hasUpdates = true
+          }
         }
       })
     }
 
-    if (Array.isArray(payload.tags) && !payload.tags.some((tag) => typeof tag !== 'string') && JSON.stringify(this.tags) !== JSON.stringify(payload.tags)) {
-      this.tags = payload.tags
-      this.changed('tags', true)
-      hasUpdates = true
+    if (Array.isArray(payload.tags) && !payload.tags.some((tag) => typeof tag !== 'string')) {
+      const newTags = dedupeStringsCaseInsensitive(payload.tags)
+      if (JSON.stringify(this.tags) !== JSON.stringify(newTags)) {
+        this.tags = newTags
+        this.changed('tags', true)
+        hasUpdates = true
+      }
     }
 
     if (hasUpdates) {
