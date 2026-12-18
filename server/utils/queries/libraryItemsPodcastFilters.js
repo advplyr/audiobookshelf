@@ -97,6 +97,8 @@ module.exports = {
       } else {
         return [[Sequelize.literal('`libraryItem`.`title` COLLATE NOCASE'), dir]]
       }
+    } else if (sortBy === 'media.metadata.titleIgnorePrefix') {
+      return [[Sequelize.literal('`libraryItem`.`titleIgnorePrefix` COLLATE NOCASE'), dir]]
     } else if (sortBy === 'media.numTracks') {
       return [['numEpisodes', dir]]
     } else if (sortBy === 'random') {
