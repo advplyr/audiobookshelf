@@ -64,7 +64,7 @@
             </p>
           </div>
         </div>
-        <div v-if="selectedMatchOrig.subtitle" class="flex items-center py-2">
+        <div v-if="selectedMatchOrig" class="flex items-center py-2">
           <ui-checkbox v-model="selectedMatchUsage.subtitle" checkbox-bg="bg" @input="checkboxToggled" />
           <div class="grow ml-4">
             <ui-text-input-with-label v-model="selectedMatch.subtitle" :disabled="!selectedMatchUsage.subtitle" :label="$strings.LabelSubtitle" />
@@ -559,7 +559,10 @@ export default {
         if (match.narrator && !Array.isArray(match.narrator)) {
           match.narrator = match.narrator.split(',').map((g) => g.trim())
         }
-      }
+
+        if (match && match.subtitle == null) {
+          match.subtitle = ''
+        }
 
       console.log('Select Match', match)
       this.selectedMatch = match
