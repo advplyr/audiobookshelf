@@ -24,9 +24,11 @@ class LibraryItemScanner {
    *
    * @param {string} libraryItemId
    * @param {{relPath:string, path:string}} [updateLibraryItemDetails] used by watcher when item folder was renamed
+   * @param {boolean} [forceRescan=false] re-probe audio files even if none look modified by
+   *   mtime/size/ino - recovers from stale cached metadata on an otherwise-unchanged file
    * @returns {number} ScanResult
    */
-  async scanLibraryItem(libraryItemId, updateLibraryItemDetails = null) {
+  async scanLibraryItem(libraryItemId, updateLibraryItemDetails = null, forceRescan = false) {
     // TODO: Add task manager
     const libraryItem = await Database.libraryItemModel.findByPk(libraryItemId)
     if (!libraryItem) {
@@ -62,7 +64,7 @@ class LibraryItemScanner {
 
     let libraryItemDataUpdated = await libraryItemScanData.checkLibraryItemData(libraryItem, scanLogger)
 
-    const { libraryItem: expandedLibraryItem, wasUpdated } = await this.rescanLibraryItemMedia(libraryItem, libraryItemScanData, library.settings, scanLogger)
+    const { libraryItem: expandedLibraryItem, wasUpdated } = await this.rescanLibraryItemMedia(libraryItem, libraryItemScanData, library.settings, scanLogger, forceRescan)
     if (libraryItemDataUpdated || wasUpdated) {
       SocketAuthority.libraryItemEmitter('item_updated', expandedLibraryItem)
 
@@ -166,11 +168,13 @@ class LibraryItemScanner {
    * @param {LibraryItemScanData} libraryItemData
    * @param {import('../models/Library').LibrarySettingsObject} librarySettings
    * @param {LibraryScan} libraryScan
+   * @param {boolean} [forceRescan=false] only honored for books currently - see
+   *   BookScanner.rescanExistingBookLibraryItem
    * @returns {Promise<{libraryItem:LibraryItem, wasUpdated:boolean}>}
    */
-  rescanLibraryItemMedia(existingLibraryItem, libraryItemData, librarySettings, libraryScan) {
+  rescanLibraryItemMedia(existingLibraryItem, libraryItemData, librarySettings, libraryScan, forceRescan = false) {
     if (existingLibraryItem.mediaType === 'book') {
-      return BookScanner.rescanExistingBookLibraryItem(existingLibraryItem, libraryItemData, librarySettings, libraryScan)
+      return BookScanner.rescanExistingBookLibraryItem(existingLibraryItem, libraryItemData, librarySettings, libraryScan, forceRescan)
     } else {
       return PodcastScanner.rescanExistingPodcastLibraryItem(existingLibraryItem, libraryItemData, librarySettings, libraryScan)
     }

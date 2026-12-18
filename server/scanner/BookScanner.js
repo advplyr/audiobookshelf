@@ -57,9 +57,13 @@ class BookScanner {
    * @param {import('./LibraryItemScanData')} libraryItemData
    * @param {import('../models/Library').LibrarySettingsObject} librarySettings
    * @param {LibraryScan} libraryScan
+   * @param {boolean} [forceRescan=false] when true, re-probe every existing audio file
+   *   even if none of them look modified (mtime/size/ino unchanged) - lets a user
+   *   recover from stale cached metadata (e.g. incorrect chapters) on a file that
+   *   genuinely hasn't changed on disk since an earlier, bad scan
    * @returns {Promise<{libraryItem:import('../models/LibraryItem'), wasUpdated:boolean}>}
    */
-  async rescanExistingBookLibraryItem(existingLibraryItem, libraryItemData, librarySettings, libraryScan) {
+  async rescanExistingBookLibraryItem(existingLibraryItem, libraryItemData, librarySettings, libraryScan, forceRescan = false) {
     /** @type {import('../models/Book')} */
     const media = await existingLibraryItem.getMedia({
       include: [
@@ -82,18 +86,18 @@ class BookScanner {
       ]
     })
 
-    let hasMediaChanges = libraryItemData.hasAudioFileChanges || libraryItemData.audioLibraryFiles.length !== media.audioFiles.length
+    let hasMediaChanges = forceRescan || libraryItemData.hasAudioFileChanges || libraryItemData.audioLibraryFiles.length !== media.audioFiles.length
     if (hasMediaChanges) {
       // Filter out audio files that were removed
       media.audioFiles = media.audioFiles.filter((af) => !libraryItemData.checkAudioFileRemoved(af))
 
-      // Update audio files that were modified
-      if (libraryItemData.audioLibraryFilesModified.length) {
-        let scannedAudioFiles = await AudioFileScanner.executeMediaFileScans(
-          existingLibraryItem.mediaType,
-          libraryItemData,
-          libraryItemData.audioLibraryFilesModified.map((lf) => lf.new)
-        )
+      // Update audio files that were modified. When forceRescan is set, re-probe every
+      // existing audio file instead of only the ones mtime/size detection flagged as
+      // modified - a file can have stale cached metadata (e.g. chapters) while its
+      // mtime/size never changed, in which case normal change detection never re-probes it.
+      const audioLibraryFilesToRescan = forceRescan ? libraryItemData.audioLibraryFiles : libraryItemData.audioLibraryFilesModified.map((lf) => lf.new)
+      if (audioLibraryFilesToRescan.length) {
+        let scannedAudioFiles = await AudioFileScanner.executeMediaFileScans(existingLibraryItem.mediaType, libraryItemData, audioLibraryFilesToRescan)
         media.audioFiles = media.audioFiles.map((audioFileObj) => {
           let matchedScannedAudioFile = scannedAudioFiles.find((saf) => saf.metadata.path === audioFileObj.metadata.path)
           if (!matchedScannedAudioFile) {
