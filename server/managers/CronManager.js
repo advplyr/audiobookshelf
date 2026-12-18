@@ -13,6 +13,7 @@ class CronManager {
     /** @type {import('./PlaybackSessionManager')} */
     this.playbackSessionManager = playbackSessionManager
 
+    this.openSessionCleanupCron = null
     this.libraryScanCrons = []
     this.podcastCrons = []
 
@@ -31,6 +32,24 @@ class CronManager {
   }
 
   /**
+   * Stop all scheduled cron tasks
+   */
+  stop() {
+    if (this.openSessionCleanupCron?.stop) {
+      this.openSessionCleanupCron.stop()
+    }
+    this.openSessionCleanupCron = null
+    for (const libCron of this.libraryScanCrons) {
+      libCron.task?.stop?.()
+    }
+    this.libraryScanCrons = []
+    for (const podCron of this.podcastCrons) {
+      podCron.task?.stop?.()
+    }
+    this.podcastCrons = []
+  }
+
+  /**
    * Initialize open session & auth session cleanup cron
    * Runs every day at 00:30
    * Closes open share sessions that have not been updated in 24 hours
@@ -40,7 +59,7 @@ class CronManager {
    * TODO: Clients should re-open the session if it is closed so that stale sessions can be closed sooner
    */
   initOpenSessionCleanupCron() {
-    cron.schedule('30 0 * * *', async () => {
+    this.openSessionCleanupCron = cron.schedule('30 0 * * *', async () => {
       Logger.debug('[CronManager] Open session cleanup cron executing')
       ShareManager.closeStaleOpenShareSessions()
       await this.playbackSessionManager.closeStaleOpenSessions()

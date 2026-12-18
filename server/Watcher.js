@@ -176,7 +176,16 @@ class FolderWatcher extends EventEmitter {
   }
 
   close() {
-    return this.libraryWatchers.map((lib) => lib.watcher.close())
+    this.disabled = true
+    clearTimeout(this.pendingTimeout)
+    this.pendingTimeout = null
+    clearTimeout(this.removeFromIgnoreTimer)
+    this.removeFromIgnoreTimer = null
+    this.pendingFileUpdates = []
+    this.filesBeingAdded?.clear?.()
+    const watchers = this.libraryWatchers
+    this.libraryWatchers = []
+    return watchers.map((lib) => lib.watcher.close())
   }
 
   /**
