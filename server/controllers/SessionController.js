@@ -1,4 +1,5 @@
 const Path = require('path')
+const { Op } = require('sequelize')
 const { Request, Response, NextFunction } = require('express')
 const Logger = require('../Logger')
 const Database = require('../Database')
@@ -17,6 +18,54 @@ const ShareManager = require('../managers/ShareManager')
 
 class SessionController {
   constructor() {}
+
+  /**
+   * GET: /api/sessions/count
+   *
+   * @this {import('../routers/ApiRouter')}
+   *
+   * @param {RequestWithUser} req
+   * @param {Response} res
+   */
+  async getCount(req, res) {
+    if (!req.user.isAdminOrUp && Database.serverSettings.listeningActivityVisibleTo !== 'allUsers') {
+      Logger.debug(`[SessionController] getCount: Non-admin user "${req.user.username}" requested session count while restricted to admins`)
+      return res.sendStatus(404)
+    }
+
+    const recentActivityCutoffMs = Date.now() - 2 * 60 * 1000
+    const recentActivityCutoff = new Date(recentActivityCutoffMs)
+
+    let recentPlaybackSessions = []
+    try {
+      recentPlaybackSessions = await Database.playbackSessionModel.findAll({
+        attributes: ['userId'],
+        where: {
+          userId: {
+            [Op.ne]: null
+          },
+          updatedAt: {
+            [Op.between]: [recentActivityCutoff, new Date(Date.now() + 2 * 60 * 1000)]
+          }
+        }
+      })
+    } catch (error) {
+      Logger.error('[SessionController] Failed to query recent playback sessions', error)
+      return res.sendStatus(500)
+    }
+
+    const listeningUserIds = new Set(recentPlaybackSessions.map((session) => session.userId).filter(Boolean))
+    for (const session of this.playbackSessionManager.sessions) {
+      if (session.userId && session.updatedAt >= recentActivityCutoffMs) {
+        listeningUserIds.add(session.userId)
+      }
+    }
+
+    res.json({
+      listening: listeningUserIds.size,
+      openSessions: this.playbackSessionManager.sessions.length
+    })
+  }
 
   /**
    * GET: /api/sessions
