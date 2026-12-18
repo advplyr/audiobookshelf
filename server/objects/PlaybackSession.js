@@ -37,6 +37,7 @@ class PlaybackSession {
 
     // Not saved in DB
     this.lastSave = 0
+    this.lastProgressSyncAt = null
     this.audioTracks = []
     this.stream = null
     // Used for share sessions
