@@ -10,6 +10,7 @@ const { readTextFile, filePathToPOSIX, getFileTimestampsWithIno } = require('../
 const htmlSanitizer = require('../utils/htmlSanitizer')
 
 const AudioFileScanner = require('./AudioFileScanner')
+const LibraryItemScanData = require('./LibraryItemScanData')
 const Database = require('../Database')
 const SocketAuthority = require('../SocketAuthority')
 const BookFinder = require('../finders/BookFinder')
@@ -89,28 +90,53 @@ class BookScanner {
 
       // Update audio files that were modified
       if (libraryItemData.audioLibraryFilesModified.length) {
-        let scannedAudioFiles = await AudioFileScanner.executeMediaFileScans(
-          existingLibraryItem.mediaType,
-          libraryItemData,
-          libraryItemData.audioLibraryFilesModified.map((lf) => lf.new)
-        )
-        media.audioFiles = media.audioFiles.map((audioFileObj) => {
-          let matchedScannedAudioFile = scannedAudioFiles.find((saf) => saf.metadata.path === audioFileObj.metadata.path)
-          if (!matchedScannedAudioFile) {
-            matchedScannedAudioFile = scannedAudioFiles.find((saf) => saf.ino === audioFileObj.ino)
-          }
+        const audioLibraryFilesToProbe = []
+        const unchangedAudioFiles = []
 
-          if (matchedScannedAudioFile) {
-            scannedAudioFiles = scannedAudioFiles.filter((saf) => saf !== matchedScannedAudioFile)
-            const audioFile = new AudioFile(audioFileObj)
-            audioFile.updateFromScan(matchedScannedAudioFile)
-            return audioFile.toJSON()
+        for (const modifiedFile of libraryItemData.audioLibraryFilesModified) {
+          const hasMatchingAudioFile = media.audioFiles.some((af) => af.metadata?.path === modifiedFile.old.metadata.path || af.ino === modifiedFile.old.ino)
+          if (hasMatchingAudioFile && LibraryItemScanData.isFileContentUnchanged(modifiedFile.old, modifiedFile.new)) {
+            unchangedAudioFiles.push(modifiedFile)
+          } else {
+            audioLibraryFilesToProbe.push(modifiedFile.new)
           }
-          return audioFileObj
-        })
-        // Modified audio files that were not found on the book
-        if (scannedAudioFiles.length) {
-          media.audioFiles.push(...scannedAudioFiles)
+        }
+
+        if (unchangedAudioFiles.length) {
+          media.audioFiles = media.audioFiles.map((audioFileObj) => {
+            const matchedUnchanged = unchangedAudioFiles.find((uf) => uf.old.metadata.path === audioFileObj.metadata?.path || uf.old.ino === audioFileObj.ino)
+            if (!matchedUnchanged) return audioFileObj
+
+            libraryScan.addLog(LogLevel.DEBUG, `Skipping ffprobe for "${matchedUnchanged.new.metadata.relPath}" (path, size, and mtimeMs unchanged; updating ino "${audioFileObj.ino}" -> "${matchedUnchanged.new.ino}")`)
+            return {
+              ...audioFileObj,
+              ino: matchedUnchanged.new.ino,
+              metadata: structuredClone(matchedUnchanged.new.metadata),
+              updatedAt: Date.now()
+            }
+          })
+        }
+
+        if (audioLibraryFilesToProbe.length) {
+          let scannedAudioFiles = await AudioFileScanner.executeMediaFileScans(existingLibraryItem.mediaType, libraryItemData, audioLibraryFilesToProbe)
+          media.audioFiles = media.audioFiles.map((audioFileObj) => {
+            let matchedScannedAudioFile = scannedAudioFiles.find((saf) => saf.metadata.path === audioFileObj.metadata.path)
+            if (!matchedScannedAudioFile) {
+              matchedScannedAudioFile = scannedAudioFiles.find((saf) => saf.ino === audioFileObj.ino)
+            }
+
+            if (matchedScannedAudioFile) {
+              scannedAudioFiles = scannedAudioFiles.filter((saf) => saf !== matchedScannedAudioFile)
+              const audioFile = new AudioFile(audioFileObj)
+              audioFile.updateFromScan(matchedScannedAudioFile)
+              return audioFile.toJSON()
+            }
+            return audioFileObj
+          })
+          // Modified audio files that were not found on the book
+          if (scannedAudioFiles.length) {
+            media.audioFiles.push(...scannedAudioFiles)
+          }
         }
       }
 

@@ -3,6 +3,7 @@ const Path = require('path')
 const { LogLevel } = require('../utils/constants')
 const { getTitleIgnorePrefix } = require('../utils/index')
 const AudioFileScanner = require('./AudioFileScanner')
+const LibraryItemScanData = require('./LibraryItemScanData')
 const Database = require('../Database')
 const { filePathToPOSIX, getFileTimestampsWithIno } = require('../utils/fileUtils')
 const AudioFile = require('../objects/files/AudioFile')
@@ -98,36 +99,62 @@ class PodcastScanner {
 
       // Update audio files that were modified
       if (libraryItemData.audioLibraryFilesModified.length) {
-        let scannedAudioFiles = await AudioFileScanner.executeMediaFileScans(
-          existingLibraryItem.mediaType,
-          libraryItemData,
-          libraryItemData.audioLibraryFilesModified.map((lf) => lf.new)
-        )
+        const audioLibraryFilesToProbe = []
+        const unchangedAudioFiles = []
 
-        for (const podcastEpisode of existingPodcastEpisodes) {
-          let matchedScannedAudioFile = scannedAudioFiles.find((saf) => saf.metadata.path === podcastEpisode.audioFile.metadata.path)
-          if (!matchedScannedAudioFile) {
-            matchedScannedAudioFile = scannedAudioFiles.find((saf) => saf.ino === podcastEpisode.audioFile.ino)
-          }
-
-          if (matchedScannedAudioFile) {
-            scannedAudioFiles = scannedAudioFiles.filter((saf) => saf !== matchedScannedAudioFile)
-            const audioFile = new AudioFile(podcastEpisode.audioFile)
-            audioFile.updateFromScan(matchedScannedAudioFile)
-            podcastEpisode.audioFile = audioFile.toJSON()
-            podcastEpisode.changed('audioFile', true)
-
-            // Set metadata and save episode
-            AudioFileScanner.setPodcastEpisodeMetadataFromAudioMetaTags(podcastEpisode, libraryScan)
-            libraryScan.addLog(LogLevel.INFO, `Podcast episode "${podcastEpisode.title}" keys changed [${podcastEpisode.changed()?.join(', ')}]`)
-            await podcastEpisode.save()
-            hasEpisodeChanges = true
+        for (const modifiedFile of libraryItemData.audioLibraryFilesModified) {
+          const hasMatchingEpisode = existingPodcastEpisodes.some((ep) => ep.audioFile?.metadata?.path === modifiedFile.old.metadata.path || ep.audioFile?.ino === modifiedFile.old.ino)
+          if (hasMatchingEpisode && LibraryItemScanData.isFileContentUnchanged(modifiedFile.old, modifiedFile.new)) {
+            unchangedAudioFiles.push(modifiedFile)
+          } else {
+            audioLibraryFilesToProbe.push(modifiedFile.new)
           }
         }
 
-        // Modified audio files that were not found as a podcast episode
-        if (scannedAudioFiles.length) {
-          newAudioFiles.push(...scannedAudioFiles)
+        for (const podcastEpisode of existingPodcastEpisodes) {
+          const matchedUnchanged = unchangedAudioFiles.find((uf) => uf.old.metadata.path === podcastEpisode.audioFile?.metadata?.path || uf.old.ino === podcastEpisode.audioFile?.ino)
+          if (!matchedUnchanged) continue
+
+          libraryScan.addLog(LogLevel.DEBUG, `Skipping ffprobe for podcast episode "${podcastEpisode.title}" (path, size, and mtimeMs unchanged; updating ino "${podcastEpisode.audioFile.ino}" -> "${matchedUnchanged.new.ino}")`)
+          podcastEpisode.audioFile = {
+            ...podcastEpisode.audioFile,
+            ino: matchedUnchanged.new.ino,
+            metadata: structuredClone(matchedUnchanged.new.metadata),
+            updatedAt: Date.now()
+          }
+          podcastEpisode.changed('audioFile', true)
+          await podcastEpisode.save()
+          hasEpisodeChanges = true
+        }
+
+        if (audioLibraryFilesToProbe.length) {
+          let scannedAudioFiles = await AudioFileScanner.executeMediaFileScans(existingLibraryItem.mediaType, libraryItemData, audioLibraryFilesToProbe)
+
+          for (const podcastEpisode of existingPodcastEpisodes) {
+            let matchedScannedAudioFile = scannedAudioFiles.find((saf) => saf.metadata.path === podcastEpisode.audioFile.metadata.path)
+            if (!matchedScannedAudioFile) {
+              matchedScannedAudioFile = scannedAudioFiles.find((saf) => saf.ino === podcastEpisode.audioFile.ino)
+            }
+
+            if (matchedScannedAudioFile) {
+              scannedAudioFiles = scannedAudioFiles.filter((saf) => saf !== matchedScannedAudioFile)
+              const audioFile = new AudioFile(podcastEpisode.audioFile)
+              audioFile.updateFromScan(matchedScannedAudioFile)
+              podcastEpisode.audioFile = audioFile.toJSON()
+              podcastEpisode.changed('audioFile', true)
+
+              // Set metadata and save episode
+              AudioFileScanner.setPodcastEpisodeMetadataFromAudioMetaTags(podcastEpisode, libraryScan)
+              libraryScan.addLog(LogLevel.INFO, `Podcast episode "${podcastEpisode.title}" keys changed [${podcastEpisode.changed()?.join(', ')}]`)
+              await podcastEpisode.save()
+              hasEpisodeChanges = true
+            }
+          }
+
+          // Modified audio files that were not found as a podcast episode
+          if (scannedAudioFiles.length) {
+            newAudioFiles.push(...scannedAudioFiles)
+          }
         }
       }
 
