@@ -222,6 +222,11 @@ export default {
       this.$eventBus.$emit(`${libraryItem.id}_updated`, libraryItem)
       this.$store.commit('libraries/updateFilterDataWithItem', libraryItem)
     },
+    libraryIssuesUpdated({ libraryId, issues }) {
+      if (this.currentLibraryId === libraryId) {
+        this.$store.commit('libraries/setLibraryIssues', issues)
+      }
+    },
     libraryItemRemoved(item) {
       if (this.$route.name.startsWith('item')) {
         if (this.$route.params.id === item.id) {
@@ -325,6 +330,9 @@ export default {
     },
     seriesRemoved({ id, libraryId }) {
       if (this.currentLibraryId !== libraryId) return
+      if (this.$route.path === `/library/${libraryId}/series/${id}`) {
+        this.$router.replace(`/library/${libraryId}/bookshelf`)
+      }
       this.$store.commit('libraries/removeSeriesFromFilterData', id)
     },
     playlistAdded(playlist) {
@@ -427,6 +435,7 @@ export default {
       this.socket.on('library_updated', this.libraryUpdated)
       this.socket.on('library_added', this.libraryAdded)
       this.socket.on('library_removed', this.libraryRemoved)
+      this.socket.on('library_issues_updated', this.libraryIssuesUpdated)
 
       // Library Item Listeners
       this.socket.on('item_added', this.libraryItemAdded)
