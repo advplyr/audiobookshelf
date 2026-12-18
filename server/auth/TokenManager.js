@@ -205,7 +205,7 @@ class TokenManager {
    * @param {import('express').Request} req
    * @param {import('express').Response} res
    * @param {boolean} gracePeriod - whether to use the grace period
-   * @returns {Promise<{ accessToken:string, refreshToken:string }>}
+   * @returns {Promise<{ accessToken:string, refreshToken:string }|null>}
    */
   async rotateTokensForSession(session, user, req, res, gracePeriod = true) {
     const previousRefreshToken = session.refreshToken
@@ -246,12 +246,46 @@ class TokenManager {
       Logger.debug(`[TokenManager] Race condition in rotateTokensForSession for user ${user.id}, getting new token`)
 
       const updatedSession = await Database.sessionModel.findOne({ where: { id: session.id } })
+      if (!updatedSession) {
+        Logger.warn(`[TokenManager] Session ${session.id} was deleted concurrently during token rotation for user ${user.id}`)
+        return null
+      }
 
-      newRefreshToken = updatedSession.refreshToken
-      session.refreshToken = updatedSession.refreshToken
-      session.expiresAt = updatedSession.expiresAt
-      session.lastRefreshToken = updatedSession.lastRefreshToken
-      session.lastRefreshTokenExpiresAt = updatedSession.lastRefreshTokenExpiresAt
+      if (!gracePeriod) {
+        // When gracePeriod is disabled (e.g. password change), ensure the previous refresh token cannot remain valid
+        const [clearedCount] = await Database.sessionModel.update(
+          {
+            refreshToken: newRefreshToken,
+            expiresAt: newExpiresAt,
+            lastRefreshToken: null,
+            lastRefreshTokenExpiresAt: null
+          },
+          {
+            where: {
+              id: session.id,
+              refreshToken: updatedSession.refreshToken
+            }
+          }
+        )
+        if (clearedCount === 0) {
+          Logger.warn(`[TokenManager] Session ${session.id} changed or was deleted concurrently during strict token rotation for user ${user.id}`)
+          return null
+        }
+        session.refreshToken = newRefreshToken
+        session.expiresAt = newExpiresAt
+        session.lastRefreshToken = null
+        session.lastRefreshTokenExpiresAt = null
+      } else {
+        if (updatedSession.lastRefreshToken !== previousRefreshToken || !updatedSession.lastRefreshTokenExpiresAt || updatedSession.lastRefreshTokenExpiresAt <= new Date()) {
+          Logger.warn(`[TokenManager] Session ${session.id} rotated without grace match for user ${user.id}`)
+          return null
+        }
+        newRefreshToken = updatedSession.refreshToken
+        session.refreshToken = updatedSession.refreshToken
+        session.expiresAt = updatedSession.expiresAt
+        session.lastRefreshToken = updatedSession.lastRefreshToken
+        session.lastRefreshTokenExpiresAt = updatedSession.lastRefreshTokenExpiresAt
+      }
     } else {
       session.refreshToken = newRefreshToken
       session.expiresAt = newExpiresAt
@@ -419,6 +453,11 @@ class TokenManager {
       }
 
       const newTokens = await this.rotateTokensForSession(session, user, req, res)
+      if (!newTokens) {
+        return {
+          error: 'Invalid refresh token'
+        }
+      }
       return {
         accessToken: newTokens.accessToken,
         refreshToken: newTokens.refreshToken,
@@ -465,7 +504,7 @@ class TokenManager {
    * @returns {Promise<{ accessToken:string, refreshToken:string }|null>} new tokens for the current session if kept alive
    */
   async invalidateJwtSessionsForUser(user, req, res) {
-    const currentRefreshToken = req.cookies.refresh_token || req.headers['x-refresh-token']
+    const currentRefreshToken = req.headers['x-refresh-token'] || req.cookies?.refresh_token
     if (req.user.id === user.id && currentRefreshToken) {
       // Current user is the same as the user to invalidate sessions for
       // So rotate token for current session
@@ -475,22 +514,29 @@ class TokenManager {
           [Op.or]: [{ refreshToken: currentRefreshToken }, { lastRefreshToken: currentRefreshToken }]
         }
       })
-      if (currentSession) {
+      const now = new Date()
+      const isCurrentSessionValid =
+        currentSession &&
+        (!currentSession.expiresAt || currentSession.expiresAt > now) &&
+        (currentSession.refreshToken === currentRefreshToken || (currentSession.lastRefreshTokenExpiresAt && currentSession.lastRefreshTokenExpiresAt > now))
+      if (isCurrentSessionValid) {
         const newTokens = await this.rotateTokensForSession(currentSession, user, req, res, false)
 
-        // Invalidate all sessions for the user except the current one
-        await Database.sessionModel.destroy({
-          where: {
-            id: {
-              [Op.ne]: currentSession.id
-            },
-            userId: user.id
-          }
-        })
+        if (newTokens) {
+          // Invalidate all sessions for the user except the current one
+          await Database.sessionModel.destroy({
+            where: {
+              id: {
+                [Op.ne]: currentSession.id
+              },
+              userId: user.id
+            }
+          })
 
-        return {
-          accessToken: newTokens.accessToken,
-          refreshToken: newTokens.refreshToken
+          return {
+            accessToken: newTokens.accessToken,
+            refreshToken: newTokens.refreshToken
+          }
         }
       } else {
         Logger.error(`[TokenManager] No session found to rotate tokens`)
@@ -539,7 +585,11 @@ class TokenManager {
     }
 
     try {
-      const numDeleted = await Database.sessionModel.destroy({ where: { refreshToken: refreshToken } })
+      const numDeleted = await Database.sessionModel.destroy({
+        where: {
+          [Op.or]: [{ refreshToken: refreshToken }, { lastRefreshToken: refreshToken }]
+        }
+      })
       Logger.info(`[TokenManager] Refresh token invalidated, ${numDeleted} sessions deleted`)
       return true
     } catch (error) {
