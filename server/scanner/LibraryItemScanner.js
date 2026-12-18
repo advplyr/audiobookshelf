@@ -143,7 +143,7 @@ class LibraryItemScanner {
       libraryFiles.push(newLibraryFile)
     }
 
-    const libraryItemStats = await fileUtils.getFileTimestampsWithIno(libraryItemData.path)
+    const libraryItemStats = await fileUtils.getFileTimestampsWithIno(libraryItemData.path, { throwOnTransientError: true })
     return new LibraryItemScanData({
       libraryFolderId: folder.id,
       libraryId: library.id,
