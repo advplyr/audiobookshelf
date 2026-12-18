@@ -694,8 +694,16 @@ module.exports = {
    * Get library items for continue series shelf
    * A series is included on the shelf if it meets the following:
    * 1. Has at least 1 finished book
-   * 2. Has no books in progress
-   * 3. Has at least 1 unfinished book
+   * 2. Has no book in progress that is the one being continued. A book in progress blocks its
+   *    series unless it is known to sit at or before the furthest finished book, so a half
+   *    played book 3 does not hide book 7 once book 6 is finished.
+   * 3. Has at least 1 book that is neither finished nor in progress
+   *
+   * The book shown is the first not started book of the series, or the first one after the
+   * furthest finished book when the library setting onlyShowLaterBooksInContinueSeries is on.
+   *
+   * "In progress" matches the Continue Listening/Reading shelves: not finished, with either
+   * audio or ebook progress.
    * TODO: Reduce queries
    * @param {import('../../models/Library')} library
    * @param {import('../../models/User')} user
@@ -719,15 +727,27 @@ module.exports = {
     const userPermissionBookWhere = this.getUserPermissionBookWhereQuery(user)
     bookWhere.push(...userPermissionBookWhere.bookWhere)
 
-    let includeAttributes = [[Sequelize.literal('(SELECT max(mp.updatedAt) FROM bookSeries bs, mediaProgresses mp WHERE mp.mediaItemId = bs.bookId AND mp.userId = :userId AND bs.seriesId = series.id)'), 'recent_progress']]
-    let booksNotFinishedQuery = `SELECT count(*) FROM bookSeries bs LEFT OUTER JOIN mediaProgresses mp ON mp.mediaItemId = bs.bookId AND mp.userId = :userId WHERE bs.seriesId = series.id AND (mp.isFinished = 0 OR mp.isFinished IS NULL)`
+    // Sequence as a number. An empty sequence is unknown (NULL) rather than 0
+    const sequenceNum = (alias) => `CAST(NULLIF(${alias}.sequence, '') AS FLOAT)`
+    // Always 0 or 1, never NULL, so it is safe to negate
+    const isInProgress = (alias) => `(COALESCE(${alias}.currentTime, 0) > 0 OR COALESCE(${alias}.ebookProgress, 0) > 0)`
 
+    // Furthest finished book in the series. Compared as numbers: as strings "10" sorts before "9"
+    const maxSequenceQuery = `(SELECT max(${sequenceNum('bs2')}) FROM bookSeries bs2, mediaProgresses mp2 WHERE mp2.mediaItemId = bs2.bookId AND mp2.isFinished = 1 AND mp2.userId = :userId AND bs2.seriesId = series.id)`
+
+    const includeAttributes = [
+      [Sequelize.literal('(SELECT max(mp.updatedAt) FROM bookSeries bs, mediaProgresses mp WHERE mp.mediaItemId = bs.bookId AND mp.userId = :userId AND bs.seriesId = series.id)'), 'recent_progress'],
+      [Sequelize.literal(maxSequenceQuery), 'maxSequence']
+    ]
+
+    // Books that are neither finished nor in progress
+    let booksNotStartedQuery = `SELECT count(*) FROM bookSeries bs LEFT OUTER JOIN mediaProgresses mp ON mp.mediaItemId = bs.bookId AND mp.userId = :userId WHERE bs.seriesId = series.id AND (mp.id IS NULL OR (mp.isFinished = 0 AND NOT ${isInProgress('mp')}))`
     if (library.settings.onlyShowLaterBooksInContinueSeries) {
-      const maxSequenceQuery = `(SELECT CAST(max(bs.sequence) as FLOAT) FROM bookSeries bs, mediaProgresses mp WHERE mp.mediaItemId = bs.bookId AND mp.isFinished = 1 AND mp.userId = :userId AND bs.seriesId = series.id)`
-      includeAttributes.push([Sequelize.literal(`${maxSequenceQuery}`), 'maxSequence'])
-
-      booksNotFinishedQuery = booksNotFinishedQuery + ` AND CAST(bs.sequence as FLOAT) > ${maxSequenceQuery}`
+      booksNotStartedQuery = booksNotStartedQuery + ` AND ${sequenceNum('bs')} > ${maxSequenceQuery}`
     }
+
+    // Books in progress that are not known to sit at or before the furthest finished book
+    const booksInProgressAheadQuery = `SELECT count(*) FROM mediaProgresses mp, bookSeries bs WHERE mp.mediaItemId = bs.bookId AND mp.userId = :userId AND bs.seriesId = series.id AND mp.isFinished = 0 AND ${isInProgress('mp')} AND (${sequenceNum('bs')} IS NULL OR ${maxSequenceQuery} IS NULL OR ${sequenceNum('bs')} > ${maxSequenceQuery})`
 
     const { rows: series, count } = await Database.seriesModel.findAndCountAll({
       where: [
@@ -742,12 +762,12 @@ module.exports = {
         Sequelize.where(Sequelize.literal(`(SELECT count(*) FROM mediaProgresses mp, bookSeries bs WHERE bs.seriesId = series.id AND mp.mediaItemId = bs.bookId AND mp.userId = :userId AND mp.isFinished = 1)`), {
           [Sequelize.Op.gte]: 1
         }),
-        // Has at least 1 book not finished (that has a sequence number higher than the highest already read, if library config is toggled)
-        Sequelize.where(Sequelize.literal(`(${booksNotFinishedQuery})`), {
+        // Has at least 1 book not started (that has a sequence number higher than the highest already read, if library config is toggled)
+        Sequelize.where(Sequelize.literal(`(${booksNotStartedQuery})`), {
           [Sequelize.Op.gte]: 1
         }),
-        // Has no books in progress
-        Sequelize.where(Sequelize.literal(`(SELECT count(*) FROM mediaProgresses mp, bookSeries bs WHERE mp.mediaItemId = bs.bookId AND mp.userId = :userId AND bs.seriesId = series.id AND mp.isFinished = 0 AND mp.currentTime > 0)`), 0)
+        // Has no book in progress past the furthest finished book
+        Sequelize.where(Sequelize.literal(`(${booksInProgressAheadQuery})`), 0)
       ],
       attributes: {
         include: includeAttributes
@@ -758,10 +778,10 @@ module.exports = {
       },
       include: {
         model: Database.bookSeriesModel,
-        attributes: ['bookId', 'sequence'],
+        attributes: ['bookId', 'sequence', [Sequelize.literal(sequenceNum('bookSeries')), 'sequenceNum']],
         separate: true,
         subQuery: false,
-        order: [[Sequelize.literal('CAST(sequence AS FLOAT) ASC NULLS LAST')]],
+        order: [[Sequelize.literal(`${sequenceNum('bookSeries')} ASC NULLS LAST`)]],
         where: {
           '$book.mediaProgresses.isFinished$': {
             [Sequelize.Op.or]: [null, 0]
@@ -802,20 +822,22 @@ module.exports = {
       .map((s) => {
         if (!s.bookSeries.length) return null // this is only possible if user has restricted books in series
 
-        let bookIndex = 0
+        // Books in progress are already on the Continue Listening/Reading shelves
+        const booksNotStarted = s.bookSeries.filter((bs) => {
+          const mediaProgress = bs.book.mediaProgresses?.[0]
+          return !mediaProgress || !(mediaProgress.currentTime > 0 || mediaProgress.ebookProgress > 0)
+        })
+
+        let nextBookSeries = booksNotStarted[0]
         // if the library setting is toggled, only show later entries in series, otherwise skip
         if (library.settings.onlyShowLaterBooksInContinueSeries) {
-          bookIndex = s.bookSeries.findIndex(function (b) {
-            return parseFloat(b.dataValues.sequence) > s.dataValues.maxSequence
-          })
-          if (bookIndex === -1) {
-            // no later books than maxSequence
-            return null
-          }
+          const maxSequence = s.dataValues.maxSequence
+          nextBookSeries = booksNotStarted.find((bs) => bs.dataValues.sequenceNum > maxSequence)
         }
+        if (!nextBookSeries) return null
 
-        const libraryItem = s.bookSeries[bookIndex].book.libraryItem
-        const book = s.bookSeries[bookIndex].book
+        const libraryItem = nextBookSeries.book.libraryItem
+        const book = nextBookSeries.book
         delete book.libraryItem
 
         book.series = []
@@ -823,7 +845,7 @@ module.exports = {
         libraryItem.series = {
           id: s.id,
           name: s.name,
-          sequence: s.bookSeries[bookIndex].sequence
+          sequence: nextBookSeries.sequence
         }
         if (libraryItem.feeds?.length) {
           libraryItem.rssFeed = libraryItem.feeds[0]
