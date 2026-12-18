@@ -125,14 +125,16 @@ class LibraryScanner {
         key: 'MessageTaskFailed'
       }
       task.setFailed(taskFailedString)
+    } finally {
+      if (this.cancelLibraryScan[libraryScan.libraryId]) delete this.cancelLibraryScan[libraryScan.libraryId]
+      this.librariesScanning = this.librariesScanning.filter((lid) => lid !== library.id)
+
+      TaskManager.taskFinished(task)
+
+      await libraryScan.saveLog().catch((saveErr) => {
+        Logger.error(`[LibraryScanner] Failed to save scan log for "${libraryScan.id}"`, saveErr)
+      })
     }
-
-    if (this.cancelLibraryScan[libraryScan.libraryId]) delete this.cancelLibraryScan[libraryScan.libraryId]
-    this.librariesScanning = this.librariesScanning.filter((lid) => lid !== library.id)
-
-    TaskManager.taskFinished(task)
-
-    libraryScan.saveLog()
   }
 
   /**
@@ -183,7 +185,7 @@ class LibraryScanner {
 
       if (!libraryItemData) {
         // Podcast folder can have no episodes and still be valid
-        if (libraryScan.libraryMediaType === 'podcast' && (await fs.pathExists(existingLibraryItem.path))) {
+        if (libraryScan.libraryMediaType === 'podcast' && (await fileUtils.checkPathExistsStrict(existingLibraryItem.path))) {
           libraryScan.addLog(LogLevel.INFO, `Library item "${existingLibraryItem.relPath}" folder exists but has no episodes`)
         } else {
           libraryScan.addLog(LogLevel.WARN, `Library Item "${existingLibraryItem.path}" (inode: ${existingLibraryItem.ino}) is missing`)
@@ -310,7 +312,7 @@ class LibraryScanner {
   async scanFolder(library, folder) {
     const folderPath = fileUtils.filePathToPOSIX(folder.path)
 
-    const pathExists = await fs.pathExists(folderPath)
+    const pathExists = await fileUtils.checkPathExistsStrict(folderPath)
     if (!pathExists) {
       Logger.error(`[scandir] Invalid folder path does not exist "${folderPath}"`)
       return []
@@ -345,7 +347,7 @@ class LibraryScanner {
         fileObjs = await scanUtils.buildLibraryFile(libraryItemData.path, libraryItemGrouping[libraryItemPath])
       }
 
-      const libraryItemFolderStats = await fileUtils.getFileTimestampsWithIno(libraryItemData.path)
+      const libraryItemFolderStats = await fileUtils.getFileTimestampsWithIno(libraryItemData.path, { throwOnTransientError: true })
 
       if (!libraryItemFolderStats.ino) {
         Logger.warn(`[LibraryScanner] Library item folder "${libraryItemData.path}" has no inode value`)
