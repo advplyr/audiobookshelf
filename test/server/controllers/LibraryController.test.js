@@ -176,3 +176,38 @@ describe('LibraryController.downloadMultiple', () => {
     expect(pathObjects[0].path).to.equal('/test-lib/allowed')
   })
 })
+
+describe('LibraryController.update autoScanCronExpression', () => {
+  let library
+
+  beforeEach(async () => {
+    global.ServerSettings = {}
+    Database.sequelize = new Sequelize({ dialect: 'sqlite', storage: ':memory:', logging: false })
+    Database.sequelize.uppercaseFirst = (str) => (str ? `${str[0].toUpperCase()}${str.substr(1)}` : '')
+    await Database.buildModels()
+
+    const record = await Database.libraryModel.create({ name: 'Test Library', mediaType: 'book' })
+    await Database.libraryFolderModel.create({ path: '/test-lib', libraryId: record.id })
+    library = await Database.libraryModel.findByIdWithFolders(record.id)
+
+    sinon.stub(Logger, 'info')
+    sinon.stub(Logger, 'debug')
+    sinon.stub(Logger, 'error')
+  })
+
+  afterEach(async () => {
+    sinon.restore()
+    await Database.sequelize.sync({ force: true })
+  })
+
+  it('returns 400 and keeps the saved value for an invalid cron expression', async () => {
+    const req = { body: { settings: { autoScanCronExpression: 'nope' } }, library, user: { isAdminOrUp: true } }
+    const res = { status: sinon.stub().returnsThis(), send: sinon.spy(), json: sinon.spy() }
+
+    await LibraryController.update(req, res)
+
+    expect(res.status.calledWith(400)).to.be.true
+    const reloaded = await Database.libraryModel.findByPk(library.id)
+    expect(reloaded.settings?.autoScanCronExpression).to.not.equal('nope')
+  })
+})
