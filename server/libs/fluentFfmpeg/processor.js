@@ -465,8 +465,18 @@ module.exports = function (proto) {
               self.processTimer = setTimeout(function () {
                 var msg = 'process ran into a timeout (' + self.options.timeout + 's)';
 
-                emitEnd(new Error(msg), stdoutRing.get(), stderrRing.get());
                 ffmpegProc.kill();
+                self.killTimer = setTimeout(function () {
+                  try {
+                    ffmpegProc.kill('SIGKILL');
+                  } catch {
+                    // ignore
+                  }
+                }, 1000);
+                if (typeof self.killTimer.unref === 'function') {
+                  self.killTimer.unref();
+                }
+                emitEnd(new Error(msg), stdoutRing.get(), stderrRing.get());
               }, self.options.timeout * 1000);
             }
 
@@ -530,6 +540,7 @@ module.exports = function (proto) {
 
           function endCB(err, stdoutRing, stderrRing) {
             clearTimeout(self.processTimer);
+            clearTimeout(self.killTimer);
             delete self.ffmpegProc;
 
             if (err) {
