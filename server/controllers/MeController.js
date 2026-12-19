@@ -44,6 +44,7 @@ class MeController {
 
     const refreshToken = req.cookies.refresh_token || req.headers['x-refresh-token']
     const { rows, count } = await Database.sessionModel.findAndCountAll({
+      attributes: { exclude: ['oidcIdToken'] },
       where: {
         userId: req.user.id,
         expiresAt: { [Op.gt]: new Date() }

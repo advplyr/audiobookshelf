@@ -156,10 +156,8 @@ class OidcAuthStrategy {
       await this.setUserGroup(user, userinfo)
       await this.updateUserPermissions(user, userinfo)
 
-      // We also have to save the id_token for later (used for logout) because we cannot set cookies here
-      user.openid_id_token = tokenset.id_token
-
-      return done(null, user)
+      // Pass the id_token in Passport info so Auth stores it on the created Session instead of a cookie
+      return done(null, user, { oidcIdToken: tokenset.id_token || null })
     } catch (error) {
       Logger.error(`[OidcAuth] openid callback error: ${error?.message}\n${error?.stack}`)
       // Remove new user if an error occurs
