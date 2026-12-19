@@ -33,7 +33,7 @@ const rules = {
 
 export default [
   {
-    ignores: ['**/node_modules/**', 'client/**', 'dist/**', 'dist-server/**', 'coverage/**', 'server/libs/**']
+    ignores: ['**/node_modules/**', 'client-react/**', 'client/.nuxt/**', 'client/dist/**', 'dist/**', 'dist-server/**', 'coverage/**', 'server/libs/**']
   },
   {
     files: ['index.js', 'prod.js', 'dev.js', 'server/**/*.js'],

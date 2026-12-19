@@ -1,7 +1,6 @@
 {
   "recommendations": [
     "EditorConfig.EditorConfig",
-    "esbenp.prettier-vscode",
-    "octref.vetur"
+    "esbenp.prettier-vscode"
   ]
 }

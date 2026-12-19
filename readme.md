@@ -12,7 +12,7 @@
   </p>
 </div>
 
-## ⚠️ Frontend pull requests are not being reviewed or merged for the existing Vue frontend. The frontend is currently being rewritten and migrated to React and should be available soon.
+## The web client lives in [audiobookshelf-client-react](https://github.com/audiobookshelf/audiobookshelf-client-react). Frontend pull requests go there.
 
 # About
 
@@ -103,92 +103,52 @@ Thank you to [Weblate](https://hosted.weblate.org/engage/audiobookshelf/) for ho
 
 This application is built using [NodeJs](https://nodejs.org/).
 
-### Dev Container Setup
+### Environment Setup
 
-The easiest way to begin developing this project is to use a dev container. An introduction to dev containers in VSCode can be found [here](https://code.visualstudio.com/docs/devcontainers/containers).
+First, you will need to install [NodeJs](https://nodejs.org/) (version 24).
 
-Required Software:
+Next you will need to create a `dev.js` file in the project's root directory. This contains configuration information and paths unique to your development environment. For example:
 
-- [Docker Desktop](https://www.docker.com/products/docker-desktop/)
-- [VSCode](https://code.visualstudio.com/download)
-
-_Note, it is possible to use other container software than Docker and IDEs other than VSCode. However, this setup is more complicated and not covered here._
-
-<div>
-<details>
-<summary>Install the required software on Windows with <a href=(https://docs.microsoft.com/en-us/windows/package-manager/winget/#production-recommended)>winget</a></summary>
-
-<p>
-Note: This requires a PowerShell prompt with winget installed.  You should be able to copy and paste the code block to install.  If you use an elevated PowerShell prompt, UAC will not pop up during the installs.
-
-```PowerShell
-winget install -e --id Docker.DockerDesktop; `
-winget install -e --id Microsoft.VisualStudioCode
+```js
+const Path = require('path')
+module.exports.config = {
+  Port: 3333,
+  ConfigPath: Path.resolve('config'),
+  MetadataPath: Path.resolve('metadata')
+}
 ```
 
-</p>
-</details>
-</div>
+All options are optional:
 
-<div>
-<details>
-<summary>Install the required software on MacOS with <a href=(https://snapcraft.io/)>homebrew</a></summary>
+| Option              | Description                                                                                | Default                                           |
+| ------------------- | ------------------------------------------------------------------------------------------ | ------------------------------------------------- |
+| `Port`              | Port the server listens on                                                                 | `3333`                                            |
+| `ConfigPath`        | Config folder (database, logs)                                                             | `config` in the current directory                 |
+| `MetadataPath`      | Metadata folder (covers, cache)                                                            | `metadata` in the current directory               |
+| `BackupPath`        | Backup folder                                                                              | `backups` inside `MetadataPath`                   |
+| `RouterBasePath`    | Base path the server is served under                                                       | `/audiobookshelf`                                 |
+| `ReactClientPath`   | Web client to serve                                                                        | `client-react`, fetched by `npm run fetch-client` |
+| `AllowedDevOrigins` | Hostnames other than `localhost` allowed to reach the client's Next dev server             | None                                              |
+| `FFmpegPath`        | Path to an existing `ffmpeg` binary                                                        | `ffmpeg` 5.1, downloaded on first run             |
+| `FFProbePath`       | Path to an existing `ffprobe` binary                                                       | `ffprobe` 5.1, downloaded on first run            |
+| `NunicodePath`      | Path to an existing nunicode SQLite extension                                              | `libnusqlite3` 1.2, downloaded on first run       |
+| `SkipBinariesCheck` | Skip finding and downloading the binaries. `FFmpegPath` and `FFProbePath` must then be set | `false`                                           |
 
-<p>
-
-```sh
-brew install --cask docker visual-studio-code
-```
-
-</p>
-</details>
-</div>
-
-<div style="padding-bottom: 1em">
-<details>
-<summary>Install the required software on Linux with <a href=(https://brew.sh/)>snap</a></summary>
-
-<p>
-
-```sh
-sudo snap install docker; \
-sudo snap install code --classic
-```
-
-</p>
-</details>
-</div>
-
-After installing these packages, you can now install the [Remote Development](https://marketplace.visualstudio.com/items?itemName=ms-vscode-remote.vscode-remote-extensionpack) extension for VSCode. After installing this extension open the command pallet (`ctrl+shift+p` or `cmd+shift+p`) and select the command `>Dev Containers: Rebuild and Reopen in Container`. This will cause the development environment container to be built and launched.
-
-You are now ready to start development!
-
-### Manual Environment Setup
-
-If you don't want to use the dev container, you can still develop this project. First, you will need to install [NodeJs](https://nodejs.org/) (version 24) and [FFmpeg](https://ffmpeg.org/).
-
-Next you will need to create a `dev.js` file in the project's root directory. This contains configuration information and paths unique to your development environment. You can find an example of this file in `.devcontainer/dev.js`.
-
-You are now ready to build the client:
+You are now ready to install the server packages and fetch the web client:
 
 ```sh
 npm ci
-cd client
-npm ci
-npm run generate
-cd ..
+npm run fetch-client
 ```
+
+`npm run fetch-client` downloads the React client runtime pinned by `clientReactRelease` in `package.json` into `client-react`. The server will not start without a client. `npm run dev` uses `client-react` by default; set `ReactClientPath` in `dev.js` to use another one. Outside of development, set the `REACT_CLIENT_PATH` environment variable. Run `npm run fetch-client` again when `clientReactRelease` changes; the server logs a warning at startup if the fetched client is a different release.
 
 ### Development Commands
 
-After setting up your development environment, either using the dev container or using your own custom environment, the following commands will help you run the server and client.
+After setting up your development environment, the following commands will help you run the server and client.
 
-To run the server, you can use the command `npm run dev`. This will compile the server and use the client that was built when you ran `npm run generate` in the client directory or when you started the dev container. Server changes are compiled and restarted automatically. If you make changes to the client, you will need to run the command `(cd client; npm run generate)` and then restart the server. By default the client runs at `localhost:3333`, though the port can be configured in `dev.js`.
+To run the server, you can use the command `npm run dev`. This will compile the server and serve the client fetched by `npm run fetch-client`. Server changes are compiled and restarted automatically. By default the server runs at `localhost:3333`, though the port can be configured in `dev.js`.
 
-You can also build a version of the client that supports live reloading. To do this, start the server, then run the command `(cd client; npm run dev)`. This will run a separate instance of the client at `localhost:3000` that will be automatically updated as you make changes to the client.
+To work on the web client, clone [audiobookshelf-client-react](https://github.com/audiobookshelf/audiobookshelf-client-react), install its packages, and point `ReactClientPath` in `dev.js` at the clone. `npm run dev` then serves the client with hot reload. See the client's readme for details.
 
-If you are using VSCode, this project includes a couple of pre-defined targets to speed up this process. First, if you build the project (`ctrl+shift+b` or `cmd+shift+b`) it will automatically generate the client. Next, there are debug commands for running the server and client. You can view these targets using the debug panel (bring it up with (`ctrl+shift+d` or `cmd+shift+d`):
-
-- `Debug server`—Run the server.
-- `Debug client (nuxt)`—Run the client with live reload.
-- `Debug server and client (nuxt)`—Runs both the preceding two debug targets.
+If you are using VSCode, this project includes pre-defined targets. The build task (`ctrl+shift+b` or `cmd+shift+b`) fetches the client. The `Debug server` target in the debug panel (`ctrl+shift+d` or `cmd+shift+d`) runs the server.
