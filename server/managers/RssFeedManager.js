@@ -2,6 +2,7 @@ const { Request, Response } = require('express')
 const Path = require('path')
 
 const Logger = require('../Logger')
+const { getAudioMimeTypeFromExtname } = require('../utils/fileUtils')
 const SocketAuthority = require('../SocketAuthority')
 const Database = require('../Database')
 
@@ -162,6 +163,10 @@ class RssFeedManager {
    * @param {Response} res
    */
   async getFeed(req, res) {
+    if (req.params.slug?.includes('\0')) {
+      return res.sendStatus(400)
+    }
+
     let feed = await Database.feedModel.findOne({
       where: {
         slug: req.params.slug
@@ -194,6 +199,10 @@ class RssFeedManager {
    * @param {Response} res
    */
   async getFeedItem(req, res) {
+    if (req.params.slug?.includes('\0')) {
+      return res.sendStatus(400)
+    }
+
     const feed = await Database.feedModel.findOne({
       where: {
         slug: req.params.slug
@@ -216,6 +225,11 @@ class RssFeedManager {
       res.sendStatus(404)
       return
     }
+    // Express does not set the correct mimetype for m4b files so use our defined mimetypes if available
+    const audioMimeType = getAudioMimeTypeFromExtname(Path.extname(episodePath))
+    if (audioMimeType) {
+      res.setHeader('Content-Type', audioMimeType)
+    }
     res.sendFile(episodePath)
   }
 
@@ -226,6 +240,10 @@ class RssFeedManager {
    * @param {Response} res
    */
   async getFeedCover(req, res) {
+    if (req.params.slug?.includes('\0')) {
+      return res.sendStatus(400)
+    }
+
     const feed = await Database.feedModel.findOne({
       where: {
         slug: req.params.slug
@@ -293,7 +311,7 @@ class RssFeedManager {
     const feedExpanded = await Database.feedModel.createFeedForLibraryItem(userId, libraryItem, slug, serverAddress, feedOptions)
     if (feedExpanded) {
       Logger.info(`[RssFeedManager] Opened RSS feed "${feedExpanded.feedURL}"`)
-      SocketAuthority.emitter('rss_feed_open', feedExpanded.toOldJSONMinified())
+      SocketAuthority.emitter('rss_feed_open', feedExpanded.toOldJSONMinified(), (user) => user.checkCanAccessLibrary?.(libraryItem.libraryId))
     }
     return feedExpanded
   }
@@ -314,7 +332,7 @@ class RssFeedManager {
     const feedExpanded = await Database.feedModel.createFeedForCollection(userId, collectionExpanded, slug, serverAddress, feedOptions)
     if (feedExpanded) {
       Logger.info(`[RssFeedManager] Opened RSS feed "${feedExpanded.feedURL}"`)
-      SocketAuthority.emitter('rss_feed_open', feedExpanded.toOldJSONMinified())
+      SocketAuthority.emitter('rss_feed_open', feedExpanded.toOldJSONMinified(), (user) => user.checkCanAccessLibrary?.(collectionExpanded.libraryId))
     }
     return feedExpanded
   }
@@ -335,7 +353,7 @@ class RssFeedManager {
     const feedExpanded = await Database.feedModel.createFeedForSeries(userId, seriesExpanded, slug, serverAddress, feedOptions)
     if (feedExpanded) {
       Logger.info(`[RssFeedManager] Opened RSS feed "${feedExpanded.feedURL}"`)
-      SocketAuthority.emitter('rss_feed_open', feedExpanded.toOldJSONMinified())
+      SocketAuthority.emitter('rss_feed_open', feedExpanded.toOldJSONMinified(), (user) => user.checkCanAccessLibrary?.(seriesExpanded.libraryId))
     }
     return feedExpanded
   }
@@ -348,8 +366,11 @@ class RssFeedManager {
    */
   async handleCloseFeed(feed) {
     if (!feed) return false
+    const entity = await feed.getEntity({ attributes: ['libraryId'] })
     const wasRemoved = await Database.feedModel.removeById(feed.id)
-    SocketAuthority.emitter('rss_feed_closed', feed.toOldJSONMinified())
+    if (entity?.libraryId) {
+      SocketAuthority.emitter('rss_feed_closed', feed.toOldJSONMinified(), (user) => user.checkCanAccessLibrary?.(entity.libraryId))
+    }
     Logger.info(`[RssFeedManager] Closed RSS feed "${feed.feedURL}"`)
     return wasRemoved
   }

@@ -1,19 +1,21 @@
 const Path = require('path')
+const Module = require('module')
 const Sequelize = require('sequelize')
 const express = require('express')
 const http = require('http')
 const util = require('util')
 const fs = require('./libs/fsExtra')
-const fileUpload = require('./libs/expressFileupload')
 const cookieParser = require('cookie-parser')
 const axios = require('axios')
 
-const { version } = require('../package.json')
+const { version, clientReactRelease } = require('../package.json')
 
 // Utils
 const is = require('./libs/requestIp/isJs')
 const fileUtils = require('./utils/fileUtils')
+const { sweepUploadTempFiles } = require('./utils/fileUploadMiddleware')
 const { toNumber } = require('./utils/index')
+const { getRequestOrigin } = require('./utils/requestUtils')
 const Logger = require('./Logger')
 
 const Auth = require('./Auth')
@@ -45,6 +47,79 @@ const passport = require('passport')
 const expressSession = require('express-session')
 const MemoryStore = require('./libs/memorystore')
 
+/**
+ * Normalize to '' (root) or '/segment' with no trailing slash.
+ * Matches audiobookshelf-client-react `src/lib/basePath.ts`.
+ * @param {string|null|undefined} basePath
+ * @returns {string}
+ */
+function normalizeBasePath(basePath) {
+  if (!basePath) return ''
+
+  const trimmed = basePath.trim()
+  if (!trimmed || trimmed === '/') return ''
+
+  const withLeadingSlash = trimmed.startsWith('/') ? trimmed : `/${trimmed}`
+  return withLeadingSlash.endsWith('/') ? withLeadingSlash.slice(0, -1) : withLeadingSlash
+}
+
+/**
+ * `next()` for a custom server is a NextCustomServer wrapper. After prepare(),
+ * `.server` is another NextServer wrapper; the Node server with `nextConfig` is
+ * one more `.server` down. Older react clients have no basePath and must keep
+ * Express-stripped URLs.
+ */
+/**
+ * Next 16's production custom server loads `start-server.js` during prepare().
+ * That file loads `app-info-log.js`, which requires `inspector` at module scope
+ * to print a debugger URL. pkg's Node binary has no inspector, and calling the
+ * real builtin throws ERR_INSPECTOR_NOT_AVAILABLE. Return a stub instead of
+ * calling it. Outside pkg, Next gets the real module.
+ */
+function inspectorStub() {
+  const stub = {
+    url: () => undefined,
+    open() {},
+    close() {},
+    waitForDebugger() {},
+    console
+  }
+  stub.Session = class Session {
+    connect() {}
+    disconnect() {}
+    post(_method, callback) {
+      if (typeof callback === 'function') callback(null, {})
+    }
+  }
+  return stub
+}
+
+function isInspectorRequest(id) {
+  return id === 'inspector' || id === 'node:inspector'
+}
+
+function allowPkgWithoutInspector() {
+  if (!process.pkg || Module.prototype.require.__absInspectorPatched) return
+  const originalRequire = Module.prototype.require
+  const originalLoad = Module._load
+  function requireWithInspectorFallback(id) {
+    if (isInspectorRequest(id)) return inspectorStub()
+    return originalRequire.apply(this, arguments)
+  }
+  requireWithInspectorFallback.__absInspectorPatched = true
+  Module.prototype.require = requireWithInspectorFallback
+  Module._load = function (request, parent, isMain) {
+    if (isInspectorRequest(request)) return inspectorStub()
+    return originalLoad.call(this, request, parent, isMain)
+  }
+}
+
+function getPreparedNextBasePath(nextApp) {
+  const nodeServer = nextApp.server?.server
+  const basePath = nodeServer?.nextConfig?.basePath
+  return typeof basePath === 'string' ? basePath : ''
+}
+
 class Server {
   constructor(SOURCE, PORT, HOST, CONFIG_PATH, METADATA_PATH, ROUTER_BASE_PATH) {
     this.Port = PORT
@@ -53,7 +128,7 @@ class Server {
     global.isWin = process.platform === 'win32'
     global.ConfigPath = fileUtils.filePathToPOSIX(Path.normalize(CONFIG_PATH))
     global.MetadataPath = fileUtils.filePathToPOSIX(Path.normalize(METADATA_PATH))
-    global.RouterBasePath = ROUTER_BASE_PATH
+    global.RouterBasePath = normalizeBasePath(ROUTER_BASE_PATH)
     global.XAccel = process.env.USE_X_ACCEL
     global.AllowCors = process.env.ALLOW_CORS === '1'
 
@@ -157,6 +232,12 @@ class Server {
     }
 
     await Database.init(false)
+
+    if (typeof global.RouterBasePath !== 'string') {
+      throw new Error('[Server] RouterBasePath must be a string before serving requests')
+    }
+    Logger.info(`[Server] Serving from base path "${global.RouterBasePath || '/'}"`)
+
     // Create or set JWT secret in token manager
     await this.auth.tokenManager.initTokenSecret()
 
@@ -164,6 +245,7 @@ class Server {
 
     await this.cleanUserData() // Remove invalid user item progress
     await CacheManager.ensureCachePaths()
+    await sweepUploadTempFiles()
 
     await ShareManager.init()
     await this.backupManager.init()
@@ -288,10 +370,9 @@ class Server {
     // if RouterBasePath is set, modify all requests to include the base path
     app.use((req, res, next) => {
       const urlStartsWithRouterBasePath = req.url.startsWith(global.RouterBasePath)
-      const host = req.get('host')
-      const protocol = req.secure || req.get('x-forwarded-proto') === 'https' ? 'https' : 'http'
+      const { origin } = getRequestOrigin(req)
       const prefix = urlStartsWithRouterBasePath ? global.RouterBasePath : ''
-      req.originalHostPrefix = `${protocol}://${host}${prefix}`
+      req.originalHostPrefix = `${origin}${prefix}`
       if (!urlStartsWithRouterBasePath) {
         req.url = `${global.RouterBasePath}${req.url}`
       }
@@ -302,18 +383,8 @@ class Server {
 
     this.server = http.createServer(app)
 
-    router.use(
-      fileUpload({
-        defCharset: 'utf8',
-        defParamCharset: 'utf8',
-        useTempFiles: true,
-        tempFileDir: Path.join(global.MetadataPath, 'tmp')
-      })
-    )
-    router.use(express.urlencoded({ extended: true, limit: '5mb' }))
-
-    // Skip JSON parsing for internal-api routes
-    router.use(/^(?!\/internal-api).*/, express.json({ limit: '10mb' }))
+    // Skip body parsing for internal-api routes so Next.js receives the unread request stream
+    router.use(/^(?!\/internal-api).*/, express.urlencoded({ extended: true, limit: '5mb' }), express.json({ limit: '10mb' }))
 
     router.use('/api', this.auth.ifAuthNeeded(this.authMiddleware.bind(this)), this.apiRouter.router)
     router.use('/hls', this.hlsRouter.router)
@@ -368,47 +439,63 @@ class Server {
     })
     router.get('/healthcheck', (req, res) => res.sendStatus(200))
 
+    // v3 serves only the React client. REACT_CLIENT_PATH is required.
+    // Next joins process.cwd() with dir. On Windows, path.join does not reset
+    // when dir is an absolute drive path, so the manifest lookup becomes
+    // cwd\D:\client\D:\client\.next\.... Run Next from the client directory
+    // and pass a relative dir.
     const ReactClientPath = process.env.REACT_CLIENT_PATH
-    if (!ReactClientPath) {
-      // Static path to generated nuxt
-      const distPath = Path.join(global.appRoot, '/client/dist')
-      router.use(express.static(distPath))
-
-      // Client dynamic routes
-      const dynamicRoutes = [
-        '/item/:id',
-        '/author/:id',
-        '/audiobook/:id/chapters',
-        '/audiobook/:id/edit',
-        '/audiobook/:id/manage',
-        '/library/:library',
-        '/library/:library/search',
-        '/library/:library/bookshelf/:id?',
-        '/library/:library/authors',
-        '/library/:library/narrators',
-        '/library/:library/stats',
-        '/library/:library/series/:id?',
-        '/library/:library/podcast/search',
-        '/library/:library/podcast/latest',
-        '/library/:library/podcast/download-queue',
-        '/config/users/:id',
-        '/config/users/:id/sessions',
-        '/config/item-metadata-utils/:id',
-        '/collection/:id',
-        '/playlist/:id',
-        '/share/:slug'
-      ]
-      dynamicRoutes.forEach((route) => router.get(route, (req, res) => res.sendFile(Path.join(distPath, 'index.html'))))
-    } else {
-      // This is for using the experimental Next.js client
-      Logger.info(`Using React client at ${ReactClientPath}`)
-      const nextPath = Path.join(ReactClientPath, 'node_modules/next')
-      const next = require(nextPath)
-      const nextApp = next({ dev: Logger.isDev, dir: ReactClientPath })
-      const handle = nextApp.getRequestHandler()
-      await nextApp.prepare()
-      router.all('*', (req, res) => handle(req, res))
+    if (!String(ReactClientPath || '').trim()) {
+      throw new Error('REACT_CLIENT_PATH is required. Set it to a React client runtime, or in development run `npm run fetch-client`.')
     }
+    const reactClientDir = Path.resolve(ReactClientPath)
+    process.chdir(reactClientDir)
+    // A client checkout has src/. A prebuilt runtime, such as the one fetched by
+    // `npm run fetch-client`, has no sources.
+    const isClientCheckout = await fs.pathExists(Path.join(reactClientDir, 'src'))
+    if (isClientCheckout) {
+      Logger.info(`Using React client checkout at ${reactClientDir}`)
+    } else {
+      let clientRelease = null
+      try {
+        const clientPackage = JSON.parse(await fs.readFile(Path.join(reactClientDir, 'package.json'), 'utf8'))
+        if (clientPackage.version) clientRelease = `v${clientPackage.version}`
+      } catch {}
+      Logger.info(`Using React client ${clientRelease || '(unknown version)'} at ${reactClientDir}`)
+      // In development, a fetched client goes out of date when a pull bumps the pinned release
+      if (Logger.isDev && clientRelease && clientRelease !== clientReactRelease) {
+        Logger.warn(`[Server] React client is release ${clientRelease}, but package.json pins ${clientReactRelease}. Run \`npm run fetch-client\` to update it.`)
+      }
+    }
+    allowPkgWithoutInspector()
+    const nextPath = Path.join(reactClientDir, 'node_modules', 'next')
+    const next = require(nextPath)
+    // A client checkout runs in Next dev mode for hot reload. A prebuilt runtime has no sources
+    // and must run in production mode even when the server is in development.
+    const nextDev = Logger.isDev && isClientCheckout
+    Logger.info(`[Server] Serving React client in Next ${nextDev ? 'dev' : 'production'} mode`)
+    const nextApp = next({ dev: nextDev, dir: '.' })
+    const handle = nextApp.getRequestHandler()
+    await nextApp.prepare()
+    const nextBasePath = getPreparedNextBasePath(nextApp)
+    if (nextBasePath) {
+      Logger.info(`[Server] Next client basePath is "${nextBasePath}"`)
+    } else {
+      Logger.info(`[Server] Next client has no basePath; leaving Express-stripped URLs as-is`)
+    }
+    router.all('*', (req, res) => {
+      // Next is configured with the same base path as this router, but Express strips the mount
+      // prefix from req.url, so put it back. The bare mount path is passed through without a
+      // trailing slash, which Next would otherwise redirect away from on every request.
+      // Skip when Next has no basePath (older client on master).
+      if (nextBasePath && req.baseUrl) {
+        const queryIndex = req.url.indexOf('?')
+        const pathname = queryIndex === -1 ? req.url : req.url.slice(0, queryIndex)
+        const search = queryIndex === -1 ? '' : req.url.slice(queryIndex)
+        req.url = `${req.baseUrl}${pathname === '/' ? '' : pathname}${search}`
+      }
+      handle(req, res)
+    })
 
     const unixSocketPrefix = 'unix/'
     if (this.Host?.startsWith(unixSocketPrefix)) {
@@ -434,7 +521,11 @@ class Server {
     const rootUsername = newRoot.username || 'root'
     const rootPash = newRoot.password ? await this.auth.localAuthStrategy.hashPassword(newRoot.password) : ''
     if (!rootPash) Logger.warn(`[Server] Creating root user with no password`)
-    await Database.createRootUser(rootUsername, rootPash, this.auth)
+    const created = await Database.createRootUser(rootUsername, rootPash)
+    if (!created) {
+      Logger.error(`[Server] attempt to init server when server already has a root user`)
+      return res.sendStatus(500)
+    }
 
     res.sendStatus(200)
   }

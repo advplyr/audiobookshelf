@@ -4,25 +4,26 @@ const unrar = require('node-unrar-js')
 const Logger = require('../Logger')
 const fs = require('../libs/fsExtra')
 const StreamZip = require('../libs/nodeStreamZip')
-const Archive = require('../libs/libarchive/archive')
 const { isWritable } = require('./fileUtils')
+const { sanitizePath } = require('../libs/archiver/archiverUtils')
+
+/**
+ * Sanitize a path from an archive
+ *
+ * @param {string} filename
+ * @returns {string}
+ */
+function sanitizeArchivePath(filename) {
+  const sanitizedPath = Path.normalize(sanitizePath(filename))
+  if (!sanitizedPath || sanitizedPath === '.' || sanitizedPath === '..' || sanitizedPath.startsWith(`..${Path.sep}`) || Path.isAbsolute(sanitizedPath)) {
+    throw new Error(`[CbrComicBookExtractor] Unsafe archive path "${filename}"`)
+  }
+  return sanitizedPath
+}
 
 class AbstractComicBookExtractor {
   constructor(comicPath) {
     this.comicPath = comicPath
-  }
-
-  async getBuffer() {
-    if (!(await fs.pathExists(this.comicPath))) {
-      Logger.error(`[parseComicMetadata] Comic path does not exist "${this.comicPath}"`)
-      return null
-    }
-    try {
-      return fs.readFile(this.comicPath)
-    } catch (error) {
-      Logger.error(`[parseComicMetadata] Failed to read comic at "${this.comicPath}"`, error)
-      return null
-    }
   }
 
   async open() {
@@ -57,7 +58,11 @@ class CbrComicBookExtractor extends AbstractComicBookExtractor {
     this.tmpDir = global.MetadataPath ? Path.join(global.MetadataPath, 'tmp') : os.tmpdir()
     await fs.ensureDir(this.tmpDir)
     if (!(await isWritable(this.tmpDir))) throw new Error(`[CbrComicBookExtractor] Temp directory "${this.tmpDir}" is not writable`)
-    this.archive = await unrar.createExtractorFromFile({ filepath: this.comicPath, targetPath: this.tmpDir })
+    this.archive = await unrar.createExtractorFromFile({
+      filepath: this.comicPath,
+      targetPath: this.tmpDir,
+      filenameTransform: sanitizeArchivePath
+    })
     Logger.debug(`[CbrComicBookExtractor] Opened comic book "${this.comicPath}". Using temp directory "${this.tmpDir}" for extraction.`)
   }
 
@@ -81,14 +86,22 @@ class CbrComicBookExtractor extends AbstractComicBookExtractor {
     }
   }
 
+  getExtractedFilePath(file) {
+    const sanitizedFile = sanitizeArchivePath(file)
+    return {
+      filePath: Path.join(this.tmpDir, sanitizedFile),
+      relativePath: sanitizedFile
+    }
+  }
+
   async extractToBuffer(file) {
     if (!this.archive) return null
     const extracted = this.archive.extract({ files: [file] })
     const files = [...extracted.files]
-    const filePath = Path.join(this.tmpDir, files[0].fileHeader.name)
+    const { filePath, relativePath } = this.getExtractedFilePath(files[0].fileHeader.name)
     const fileData = await fs.readFile(filePath)
     await fs.remove(filePath)
-    await this.removeEmptyParentDirs(files[0].fileHeader.name)
+    await this.removeEmptyParentDirs(relativePath)
     Logger.debug(`[CbrComicBookExtractor] Extracted file "${file}" from comic book "${this.comicPath}" to buffer, size: ${fileData.length}`)
     return fileData
   }
@@ -97,56 +110,15 @@ class CbrComicBookExtractor extends AbstractComicBookExtractor {
     if (!this.archive) return false
     const extracted = this.archive.extract({ files: [file] })
     const files = [...extracted.files]
-    const extractedFilePath = Path.join(this.tmpDir, files[0].fileHeader.name)
+    const { filePath: extractedFilePath, relativePath } = this.getExtractedFilePath(files[0].fileHeader.name)
     await fs.move(extractedFilePath, outputFilePath, { overwrite: true })
-    await this.removeEmptyParentDirs(files[0].fileHeader.name)
+    await this.removeEmptyParentDirs(relativePath)
     Logger.debug(`[CbrComicBookExtractor] Extracted file "${file}" from comic book "${this.comicPath}" to "${outputFilePath}"`)
     return true
   }
 
   close() {
     Logger.debug(`[CbrComicBookExtractor] Closed comic book "${this.comicPath}"`)
-  }
-}
-
-class CbzComicBookExtractor extends AbstractComicBookExtractor {
-  constructor(comicPath) {
-    super(comicPath)
-    this.archive = null
-  }
-
-  async open() {
-    const buffer = await this.getBuffer()
-    this.archive = await Archive.open(buffer)
-    Logger.debug(`[CbzComicBookExtractor] Opened comic book "${this.comicPath}"`)
-  }
-
-  async getFilePaths() {
-    if (!this.archive) return null
-    const list = await this.archive.getFilesArray()
-    const fileNames = list.map((fo) => fo.file._path)
-    Logger.debug(`[CbzComicBookExtractor] Found ${fileNames.length} files in comic book "${this.comicPath}"`)
-    return fileNames
-  }
-
-  async extractToBuffer(file) {
-    if (!this.archive) return null
-    const extracted = await this.archive.extractSingleFile(file)
-    Logger.debug(`[CbzComicBookExtractor] Extracted file "${file}" from comic book "${this.comicPath}" to buffer, size: ${extracted?.fileData.length}`)
-    return extracted?.fileData
-  }
-
-  async extractToFile(file, outputFilePath) {
-    const data = await this.extractToBuffer(file)
-    if (!data) return false
-    await fs.writeFile(outputFilePath, data)
-    Logger.debug(`[CbzComicBookExtractor] Extracted file "${file}" from comic book "${this.comicPath}" to "${outputFilePath}"`)
-    return true
-  }
-
-  close() {
-    this.archive?.close()
-    Logger.debug(`[CbzComicBookExtractor] Closed comic book "${this.comicPath}"`)
   }
 }
 

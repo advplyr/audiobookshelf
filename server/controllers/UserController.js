@@ -28,13 +28,12 @@ class UserController {
    */
   async findAll(req, res) {
     if (!req.user.isAdminOrUp) return res.sendStatus(403)
-    const hideRootToken = !req.user.isRoot
 
     const includes = (req.query.include || '').split(',').map((i) => i.trim())
 
     // Minimal toJSONForBrowser does not include mediaProgress and bookmarks
     const allUsers = await Database.userModel.findAll()
-    const users = allUsers.map((u) => u.toOldJSONForBrowser(hideRootToken, true))
+    const users = allUsers.map((u) => u.toOldJSONForBrowser(true))
 
     if (includes.includes('latestSession')) {
       for (const user of users) {
@@ -97,7 +96,7 @@ class UserController {
       return oldMediaProgress
     })
 
-    const userJson = req.reqUser.toOldJSONForBrowser(!req.user.isRoot)
+    const userJson = req.reqUser.toOldJSONForBrowser()
 
     userJson.mediaProgress = oldMediaProgresses
 
@@ -128,7 +127,6 @@ class UserController {
 
     const userId = uuidv4()
     const pash = await this.auth.localAuthStrategy.hashPassword(req.body.password)
-    const token = this.auth.generateAccessToken({ id: userId, username: req.body.username })
     const userType = req.body.type || 'user'
 
     // librariesAccessible and itemTagsSelected can be on req.body or req.body.permissions
@@ -173,7 +171,6 @@ class UserController {
       username: req.body.username,
       email: typeof req.body.email === 'string' ? req.body.email : null,
       pash,
-      token,
       isActive: !!req.body.isActive,
       permissions,
       bookmarks: [],
@@ -236,16 +233,13 @@ class UserController {
     }
 
     let hasUpdates = false
-    let shouldUpdateToken = false
     let shouldInvalidateJwtSessions = false
-    // When changing username create a new API token
     if (updatePayload.username && updatePayload.username !== user.username) {
       const usernameExists = await Database.userModel.checkUserExistsWithUsername(updatePayload.username)
       if (usernameExists) {
         return res.status(400).send('Username already taken')
       }
       user.username = updatePayload.username
-      shouldUpdateToken = true
       shouldInvalidateJwtSessions = true
       hasUpdates = true
     }
@@ -253,6 +247,7 @@ class UserController {
     // Updating password
     if (updatePayload.password) {
       user.pash = await this.auth.localAuthStrategy.hashPassword(updatePayload.password)
+      shouldInvalidateJwtSessions = true
       hasUpdates = true
     }
 
@@ -326,19 +321,11 @@ class UserController {
     }
 
     if (hasUpdates) {
-      if (shouldUpdateToken) {
-        user.token = this.auth.generateAccessToken(user)
-        Logger.info(`[UserController] User ${user.username} has generated a new api token`)
-      }
-
-      // Handle JWT session invalidation for username changes
+      // Handle JWT session invalidation for username/password changes
       if (shouldInvalidateJwtSessions) {
-        const newAccessToken = await this.auth.invalidateJwtSessionsForUser(user, req, res)
-        if (newAccessToken) {
-          user.accessToken = newAccessToken
-          // Refresh tokens are only returned for mobile clients
-          // Mobile apps currently do not use this API endpoint so always set to null
-          user.refreshToken = null
+        const newTokens = await this.auth.invalidateJwtSessionsForUser(user, req, res)
+        if (newTokens) {
+          // Note: for admin users changing their own password they should use MeController.updatePassword instead. This endpoint does not return tokens
           Logger.info(`[UserController] Invalidated JWT sessions for user ${user.username} and rotated tokens for current session`)
         } else {
           Logger.info(`[UserController] Invalidated JWT sessions for user ${user.username}`)
@@ -363,15 +350,16 @@ class UserController {
    * @param {Response} res
    */
   async delete(req, res) {
-    if (req.params.id === 'root') {
-      Logger.error('[UserController] Attempt to delete root user. Root user cannot be deleted')
-      return res.sendStatus(400)
-    }
+    const user = req.reqUser
+
     if (req.user.id === req.params.id) {
       Logger.error(`[UserController] User ${req.user.username} is attempting to delete self`)
       return res.sendStatus(400)
     }
-    const user = req.reqUser
+    if (user.isRoot) {
+      Logger.error(`[UserController] Admin user "${req.user.username}" attempted to delete root user`)
+      return res.sendStatus(403)
+    }
 
     // Todo: check if user is logged in and cancel streams
 
@@ -413,6 +401,11 @@ class UserController {
    * @param {Response} res
    */
   async unlinkFromOpenID(req, res) {
+    if (req.reqUser.isRoot && !req.user.isRoot) {
+      Logger.error(`[UserController] Admin user "${req.user.username}" attempted to unlink root user from OpenID`)
+      return res.sendStatus(403)
+    }
+
     Logger.debug(`[UserController] Unlinking user "${req.reqUser.username}" from OpenID with sub "${req.reqUser.authOpenIDSub}"`)
 
     if (!req.reqUser.authOpenIDSub) {

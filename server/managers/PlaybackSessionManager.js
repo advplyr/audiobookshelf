@@ -146,6 +146,15 @@ class PlaybackSessionManager {
         error: 'Library not found'
       }
     }
+    if (!user.checkCanAccessLibraryItem(libraryItem)) {
+      Logger.error(`[PlaybackSessionManager] User "${user.username}" attempted to sync a session for inaccessible library item "${libraryItem.id}"`)
+      return {
+        id: sessionJson.id,
+        success: false,
+        statusCode: 403,
+        error: 'User does not have access to this library item'
+      }
+    }
 
     sessionJson.userId = user.id
     sessionJson.serverVersion = serverVersion
@@ -204,6 +213,14 @@ class PlaybackSessionManager {
 
       Logger.debug(`[PlaybackSessionManager] Inserting new session for "${session.displayTitle}" (${session.id})`)
       await Database.createPlaybackSession(session)
+    } else if (session.userId !== user.id && !user.isAdminOrUp) {
+      Logger.error(`[PlaybackSessionManager] Non-admin user "${user.username}" attempted to sync session "${session.id}" belonging to another user`)
+      return {
+        id: session.id,
+        success: false,
+        statusCode: 403,
+        error: 'Unauthorized'
+      }
     } else {
       session.currentTime = sessionJson.currentTime
       session.timeListening = sessionJson.timeListening
@@ -283,7 +300,7 @@ class PlaybackSessionManager {
     const sessionJson = req.body
     const result = await this.syncLocalSession(req.user, sessionJson, deviceInfo)
     if (result.error) {
-      res.status(500).send(result.error)
+      res.status(result.statusCode || 500).send(result.error)
     } else {
       res.sendStatus(200)
     }

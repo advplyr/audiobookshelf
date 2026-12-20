@@ -1,16 +1,24 @@
 ARG NUSQLITE3_DIR="/usr/local/lib/nusqlite3"
 ARG NUSQLITE3_PATH="${NUSQLITE3_DIR}/libnusqlite3.so"
 
-### STAGE 0: Build client ###
-FROM node:20-alpine AS build-client
+### STAGE 0: Fetch the pinned React client runtime. ###
+FROM node:24-alpine AS fetch-client
 
-WORKDIR /client
-COPY /client /client
-RUN npm ci && npm cache clean --force
-RUN npm run generate
+WORKDIR /fetch
+COPY package.json /fetch/package.json
+COPY scripts/fetch-client-react-runtime.js /fetch/scripts/fetch-client-react-runtime.js
+RUN node scripts/fetch-client-react-runtime.js --out /out/client-react
 
-### STAGE 1: Build server ###
-FROM node:20-alpine AS build-server
+### STAGE 1: Compile server on the builder CPU (avoid QEMU SIGILL from tsc on arm64) ###
+FROM --platform=$BUILDPLATFORM node:24-alpine AS compile-server
+
+WORKDIR /server
+COPY index.js package* tsconfig.server.json /server
+COPY /server /server/server
+RUN npm ci --include=dev --ignore-scripts && npm run build:server
+
+### STAGE 2: Install native server deps for the target arch ###
+FROM node:24-alpine AS build-server
 
 ARG NUSQLITE3_DIR
 ARG TARGETPLATFORM
@@ -27,6 +35,7 @@ RUN apk add --no-cache --update \
 WORKDIR /server
 COPY index.js package* /server
 COPY /server /server/server
+COPY --from=compile-server /server/dist-server /server/dist-server
 
 RUN case "$TARGETPLATFORM" in \
   "linux/amd64") \
@@ -38,10 +47,10 @@ RUN case "$TARGETPLATFORM" in \
   unzip /tmp/library.zip -d $NUSQLITE3_DIR && \
   rm /tmp/library.zip
 
-RUN npm ci --only=production
+RUN npm ci --omit=dev
 
-### STAGE 2: Create minimal runtime image ###
-FROM node:20-alpine
+### STAGE 3: Create minimal runtime image ###
+FROM node:24-alpine
 
 ARG NUSQLITE3_DIR
 ARG NUSQLITE3_PATH
@@ -54,8 +63,10 @@ RUN apk add --no-cache --update \
 
 WORKDIR /app
 
-# Copy compiled frontend and server from build stages
-COPY --from=build-client /client/dist /app/client/dist
+# The React runtime must be writable: startup rewrites the base-path placeholder
+# and Next writes its cache under .next.
+COPY --from=fetch-client /out/client-react /app/client-react
+RUN chmod -R a+rwX /app/client-react/.next
 COPY --from=build-server /server /app
 COPY --from=build-server ${NUSQLITE3_PATH} ${NUSQLITE3_PATH}
 
@@ -66,8 +77,9 @@ ENV NODE_ENV=production
 ENV CONFIG_PATH="/config"
 ENV METADATA_PATH="/metadata"
 ENV SOURCE="docker"
+ENV REACT_CLIENT_PATH="/app/client-react"
 ENV NUSQLITE3_DIR=${NUSQLITE3_DIR}
 ENV NUSQLITE3_PATH=${NUSQLITE3_PATH}
 
 ENTRYPOINT ["tini", "--"]
-CMD ["node", "index.js"]
+CMD ["node", "dist-server/index.js"]

@@ -2,6 +2,7 @@ const { Request, Response, NextFunction } = require('express')
 const Logger = require('../Logger')
 const SocketAuthority = require('../SocketAuthority')
 const Database = require('../Database')
+const htmlSanitizer = require('../utils/htmlSanitizer')
 
 /**
  * @typedef RequestUserObject
@@ -29,11 +30,16 @@ class PlaylistController {
     const reqBody = req.body || {}
 
     // Validation
-    if (!reqBody.name || !reqBody.libraryId) {
+    const nameCleaned = htmlSanitizer.stripAllTags(reqBody.name)
+    if (!nameCleaned || !reqBody.libraryId) {
       return res.status(400).send('Invalid playlist data')
     }
     if (reqBody.description && typeof reqBody.description !== 'string') {
       return res.status(400).send('Invalid playlist description')
+    }
+    if (!req.user.checkCanAccessLibrary(reqBody.libraryId)) {
+      Logger.warn(`[PlaylistController] User "${req.user.username}" attempted to create playlist in inaccessible library ${reqBody.libraryId}`)
+      return res.sendStatus(403)
     }
     const items = reqBody.items || []
     const isPodcast = items.some((i) => i.episodeId)
@@ -67,13 +73,21 @@ class PlaylistController {
     if (isPodcast) {
       const podcastEpisodeIds = items.map((i) => i.episodeId)
       const podcastEpisodes = await Database.podcastEpisodeModel.findAll({
-        attributes: ['id'],
+        attributes: ['id', 'podcastId'],
         where: {
           id: podcastEpisodeIds
         }
       })
       if (podcastEpisodes.length !== podcastEpisodeIds.length) {
         return res.status(400).send('Invalid playlist data. Invalid podcast episodes')
+      }
+      for (const item of items) {
+        const libraryItem = libraryItems.find((li) => li.id === item.libraryItemId)
+        const episode = podcastEpisodes.find((pe) => pe.id === item.episodeId)
+        if (episode.podcastId !== libraryItem.mediaId) {
+          Logger.warn(`[PlaylistController] User "${req.user.username}" attempted to add episode "${item.episodeId}" to a playlist for a different podcast`)
+          return res.status(400).send('Invalid playlist data. Invalid podcast episodes')
+        }
       }
     }
 
@@ -84,7 +98,7 @@ class PlaylistController {
         {
           libraryId: reqBody.libraryId,
           userId: req.user.id,
-          name: reqBody.name,
+          name: nameCleaned,
           description: reqBody.description || null
         },
         { transaction }
@@ -131,8 +145,9 @@ class PlaylistController {
    */
   async findAllForUser(req, res) {
     const playlistsForUser = await Database.playlistModel.getOldPlaylistsForUserAndLibrary(req.user.id)
+    const accessiblePlaylists = playlistsForUser.filter((p) => req.user.checkCanAccessLibrary(p.libraryId))
     res.json({
-      playlists: playlistsForUser
+      playlists: accessiblePlaylists
     })
   }
 
@@ -174,7 +189,11 @@ class PlaylistController {
     }
 
     const playlistUpdatePayload = {}
-    if (reqBody.name) playlistUpdatePayload.name = reqBody.name
+
+    const nameCleaned = htmlSanitizer.stripAllTags(reqBody.name)
+    if (nameCleaned) {
+      playlistUpdatePayload.name = nameCleaned
+    }
     if (reqBody.description) playlistUpdatePayload.description = reqBody.description
 
     // Update name and description
@@ -388,7 +407,7 @@ class PlaylistController {
     // Find all library items
     const libraryItemIds = new Set(req.body.items.map((i) => i.libraryItemId).filter((i) => i))
 
-    const libraryItems = await Database.libraryItemModel.findAllExpandedWhere({ id: Array.from(libraryItemIds) })
+    const libraryItems = await Database.libraryItemModel.findAllExpandedWhere({ id: Array.from(libraryItemIds), libraryId: req.playlist.libraryId })
     if (libraryItems.length !== libraryItemIds.size) {
       return res.status(400).send('Invalid request body items')
     }
@@ -402,6 +421,10 @@ class PlaylistController {
     let order = req.playlist.playlistMediaItems.length + 1
     for (const item of req.body.items) {
       const libraryItem = libraryItems.find((li) => li.id === item.libraryItemId)
+      if (item.episodeId && !libraryItem.media.podcastEpisodes?.some((pe) => pe.id === item.episodeId)) {
+        Logger.warn(`[PlaylistController] User "${req.user.username}" attempted to add episode "${item.episodeId}" to a playlist for a different podcast`)
+        return res.status(400).send('Episode not found in library item')
+      }
 
       const mediaItemId = item.episodeId || libraryItem.media.id
       if (req.playlist.playlistMediaItems.some((pmi) => pmi.mediaItemId === mediaItemId)) {
@@ -502,6 +525,10 @@ class PlaylistController {
     if (!collection) {
       return res.status(404).send('Collection not found')
     }
+    if (!req.user.checkCanAccessLibrary(collection.libraryId)) {
+      Logger.warn(`[PlaylistController] User "${req.user.username}" attempted to create playlist from collection ${collection.id} in inaccessible library ${collection.libraryId}`)
+      return res.status(404).send('Collection not found')
+    }
     // Expand collection to get library items
     const collectionExpanded = await collection.getOldJsonExpanded(req.user)
     if (!collectionExpanded) {
@@ -566,6 +593,10 @@ class PlaylistController {
       if (playlist.userId !== req.user.id) {
         Logger.warn(`[PlaylistController] Playlist ${req.params.id} requested by user ${req.user.id} that is not the owner`)
         return res.sendStatus(403)
+      }
+      if (!req.user.checkCanAccessLibrary(playlist.libraryId)) {
+        Logger.warn(`[PlaylistController] User "${req.user.username}" attempted to access playlist ${playlist.id} in inaccessible library ${playlist.libraryId}`)
+        return res.status(404).send('Playlist not found')
       }
       req.playlist = playlist
     }
