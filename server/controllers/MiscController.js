@@ -170,10 +170,11 @@ class MiscController {
     const includeArray = (req.query.include || '').split(',')
 
     const data = {
-      tasks: TaskManager.tasks.map((t) => t.toJSON())
+      tasks: TaskManager.getTasksForUser(req.user).map((t) => t.toJSON())
     }
 
-    if (includeArray.includes('queue')) {
+    // Queued embed task data includes server file paths
+    if (includeArray.includes('queue') && req.user.isAdminOrUp) {
       data.queuedTaskData = {
         embedMetadata: this.audioMetadataManager.getQueuedTaskData()
       }

@@ -37,17 +37,32 @@ class PodcastManager {
     return this.downloadQueue.filter((d) => d.libraryItemId === libraryItemId)
   }
 
-  clearDownloadQueue(libraryItemId = null) {
+  /**
+   * Emits a podcast episode download event to users who can access the podcast
+   *
+   * @param {string} evt
+   * @param {PodcastEpisodeDownload} podcastEpisodeDownload
+   */
+  emitEpisodeDownloadEvent(evt, podcastEpisodeDownload) {
+    const libraryItem = podcastEpisodeDownload.libraryItem
+    SocketAuthority.emitter(evt, podcastEpisodeDownload.toJSONForClient(), (user) => user.checkCanAccessLibraryItem(libraryItem))
+  }
+
+  /**
+   *
+   * @param {import('../models/LibraryItem')} [libraryItem] - clear only this podcast's downloads
+   */
+  clearDownloadQueue(libraryItem = null) {
     if (!this.downloadQueue.length) return
 
-    if (!libraryItemId) {
+    if (!libraryItem) {
       Logger.info(`[PodcastManager] Clearing all downloads in queue (${this.downloadQueue.length})`)
       this.downloadQueue = []
     } else {
-      var itemDownloads = this.getEpisodeDownloadsInQueue(libraryItemId)
-      Logger.info(`[PodcastManager] Clearing downloads in queue for item "${libraryItemId}" (${itemDownloads.length})`)
-      this.downloadQueue = this.downloadQueue.filter((d) => d.libraryItemId !== libraryItemId)
-      SocketAuthority.emitter('episode_download_queue_cleared', libraryItemId)
+      const itemDownloads = this.getEpisodeDownloadsInQueue(libraryItem.id)
+      Logger.info(`[PodcastManager] Clearing downloads in queue for item "${libraryItem.id}" (${itemDownloads.length})`)
+      this.downloadQueue = this.downloadQueue.filter((d) => d.libraryItemId !== libraryItem.id)
+      SocketAuthority.emitter('episode_download_queue_cleared', libraryItem.id, (user) => user.checkCanAccessLibraryItem(libraryItem))
     }
   }
 
@@ -82,7 +97,7 @@ class PodcastManager {
         return
       }
       this.downloadQueue.push(podcastEpisodeDownload)
-      SocketAuthority.emitter('episode_download_queued', podcastEpisodeDownload.toJSONForClient())
+      this.emitEpisodeDownloadEvent('episode_download_queued', podcastEpisodeDownload)
       return
     }
 
@@ -99,9 +114,10 @@ class PodcastManager {
       key: 'MessageTaskDownloadingEpisodeDescription',
       subs: [podcastEpisodeDownload.episodeTitle]
     }
-    const task = TaskManager.createAndAddTask('download-podcast-episode', taskTitleString, taskDescriptionString, false, taskData)
+    const podcastLibraryItem = podcastEpisodeDownload.libraryItem
+    const task = TaskManager.createAndAddTask('download-podcast-episode', taskTitleString, taskDescriptionString, false, taskData, (user) => user.checkCanAccessLibraryItem(podcastLibraryItem))
 
-    SocketAuthority.emitter('episode_download_started', podcastEpisodeDownload.toJSONForClient())
+    this.emitEpisodeDownloadEvent('episode_download_started', podcastEpisodeDownload)
     this.currentDownload = podcastEpisodeDownload
 
     // If this file already exists then append a uuid to the filename
@@ -174,7 +190,7 @@ class PodcastManager {
 
     TaskManager.taskFinished(task)
 
-    SocketAuthority.emitter('episode_download_finished', this.currentDownload.toJSONForClient())
+    this.emitEpisodeDownloadEvent('episode_download_finished', this.currentDownload)
 
     Watcher.removeIgnoreDir(this.currentDownload.libraryItem.path)
 
@@ -253,7 +269,7 @@ class PodcastManager {
     SocketAuthority.libraryItemEmitter('item_updated', libraryItem)
     const podcastEpisodeExpanded = podcastEpisode.toOldJSONExpanded(libraryItem.id)
     podcastEpisodeExpanded.libraryItem = libraryItem.toOldJSONExpanded()
-    SocketAuthority.emitter('episode_added', podcastEpisodeExpanded)
+    SocketAuthority.emitter('episode_added', podcastEpisodeExpanded, (user) => user.checkCanAccessLibraryItem(libraryItem))
 
     if (this.currentDownload.isAutoDownload) {
       // Notifications only for auto downloaded episodes

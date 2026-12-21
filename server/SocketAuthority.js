@@ -64,6 +64,17 @@ class SocketAuthority {
     }
   }
 
+  /**
+   * Emits event to all clients whose user can access the library
+   *
+   * @param {string} evt
+   * @param {any} data
+   * @param {string} libraryId
+   */
+  libraryEmitter(evt, data, libraryId) {
+    this.emitter(evt, data, (user) => user.checkCanAccessLibrary(libraryId))
+  }
+
   // Emits event to all clients for a specific user
   clientEmitter(userId, evt, data) {
     const clients = this.getClientsForUser(userId)
