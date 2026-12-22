@@ -109,6 +109,40 @@ describe('ApiCacheManager', () => {
     })
   })
 
+  describe('clear on high-churn Sequelize instances', () => {
+    // Real Sequelize models are PascalCase classes registered with a camelCase
+    // modelName, which Sequelize exposes as options.name.singular.
+    class MediaProgress {}
+    MediaProgress.options = { name: { singular: 'mediaProgress', plural: 'mediaProgresses' } }
+    class PlaybackSession {}
+    PlaybackSession.options = { name: { singular: 'playbackSession', plural: 'playbackSessions' } }
+
+    it('should not clear the whole cache when a MediaProgress instance updates', () => {
+      const statsKey = JSON.stringify({ user: 'u', url: '/libraries/abc-123/stats' })
+      const personalizedKey = JSON.stringify({ user: 'u', url: '/libraries/abc-123/personalized' })
+      const cache = new LRUCache({ max: 10 })
+      cache.set(statsKey, { body: '{}', headers: {}, statusCode: 200 })
+      cache.set(personalizedKey, { body: '{}', headers: {}, statusCode: 200 })
+      const manager = new ApiCacheManager(cache)
+
+      manager.clear(new MediaProgress(), 'afterUpdate')
+
+      expect(cache.get(statsKey)).to.not.be.undefined
+      expect(cache.get(personalizedKey)).to.be.undefined
+    })
+
+    it('should not clear the whole cache for bulk updates of a high-churn model', () => {
+      const statsKey = JSON.stringify({ user: 'u', url: '/libraries/abc-123/stats' })
+      const cache = new LRUCache({ max: 10 })
+      cache.set(statsKey, { body: '{}', headers: {}, statusCode: 200 })
+      const manager = new ApiCacheManager(cache)
+
+      manager.clear({ model: PlaybackSession }, 'afterBulkUpdate')
+
+      expect(cache.get(statsKey)).to.not.be.undefined
+    })
+  })
+
   describe('in-flight invalidation', () => {
     it('should not cache response when full clear happens while request is in flight', () => {
       const lruCache = new LRUCache({ max: 10 })
