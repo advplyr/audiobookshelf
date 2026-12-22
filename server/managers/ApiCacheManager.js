@@ -28,6 +28,11 @@ class ApiCacheManager {
 
   getModelName(model) {
     const target = Array.isArray(model) ? model[0] : model
+    // Sequelize instances carry the PascalCase class name (e.g. MediaProgress),
+    // while the modelName registered with Sequelize is camelCase (mediaProgress).
+    // Prefer the registered singular name so it matches the high-churn sets.
+    const singular = target?.constructor?.options?.name?.singular ?? target?.options?.name?.singular ?? target?.model?.options?.name?.singular
+    if (typeof singular === 'string' && singular) return singular
     if (typeof target?.constructor?.name === 'string' && target.constructor.name !== 'Object' && target.constructor.name !== 'Function') {
       return target.constructor.name
     }
