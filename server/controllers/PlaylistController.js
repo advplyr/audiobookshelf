@@ -417,9 +417,10 @@ class PlaylistController {
     const mediaItemsToAdd = []
     const jsonExpanded = req.playlist.toOldJSONExpanded()
     const addToTop = req.body.addToTop === true
+    const existingCount = req.playlist.playlistMediaItems.length
+    const newItemsJson = []
 
     // Setup array of playlistMediaItem records to add
-    let order = addToTop ? 0 : (req.playlist.playlistMediaItems.length + 1)
     for (const item of req.body.items) {
       const libraryItem = libraryItems.find((li) => li.id === item.libraryItemId)
       if (item.episodeId && !libraryItem.media.podcastEpisodes?.some((pe) => pe.id === item.episodeId)) {
@@ -436,20 +437,20 @@ class PlaylistController {
           playlistId: req.playlist.id,
           mediaItemId,
           mediaItemType: item.episodeId ? 'podcastEpisode' : 'book',
-          order: order++
+          order: (addToTop ? 0 : existingCount) + mediaItemsToAdd.length + 1
         })
 
-        // Add the new item to to the old json expanded to prevent having to fully reload the playlist media items
+        // Add the new item to the old json expanded to prevent having to fully reload the playlist media items
         if (item.episodeId) {
           const episode = libraryItem.media.podcastEpisodes.find((ep) => ep.id === item.episodeId)
-          jsonExpanded.items.push({
+          newItemsJson.push({
             episodeId: item.episodeId,
             episode: episode.toOldJSONExpanded(libraryItem.id),
             libraryItemId: libraryItem.id,
             libraryItem: libraryItem.toOldJSONMinified()
           })
         } else {
-          jsonExpanded.items.push({
+          newItemsJson.push({
             libraryItemId: libraryItem.id,
             libraryItem: libraryItem.toOldJSONExpanded()
           })
@@ -458,8 +459,18 @@ class PlaylistController {
     }
 
     if (mediaItemsToAdd.length) {
-      await Database.playlistMediaItemModel.bulkCreate(mediaItemsToAdd)
+      await Database.sequelize.transaction(async (transaction) => {
+        if (addToTop) {
+          await Database.playlistMediaItemModel.increment('order', {
+            by: mediaItemsToAdd.length,
+            where: { playlistId: req.playlist.id },
+            transaction
+          })
+        }
+        await Database.playlistMediaItemModel.bulkCreate(mediaItemsToAdd, { transaction })
+      })
 
+      jsonExpanded.items = addToTop ? [...newItemsJson, ...jsonExpanded.items] : [...jsonExpanded.items, ...newItemsJson]
       SocketAuthority.clientEmitter(req.playlist.userId, 'playlist_updated', jsonExpanded)
     }
 
