@@ -262,12 +262,9 @@ class MediaProgress extends Model {
         const updatedAt = new Date(progressPayload.lastUpdate)
         Logger.info(`[MediaProgress] Manually setting updatedAt to ${updatedAt.toISOString()} (media item ${this.mediaItemId})`)
 
-        await this.sequelize.query('UPDATE "mediaProgresses" SET "updatedAt" = :updatedAt WHERE "id" = :id', {
-          replacements: {
-            updatedAt,
-            id: this.id
-          }
-        })
+        // Passing the model's attributes stores the date the way Sequelize saves dates (UTC).
+        // A raw query stored it in the server's local time, which reads back shifted on servers behind UTC.
+        await this.sequelize.getQueryInterface().bulkUpdate(MediaProgress.getTableName(), { updatedAt }, { id: this.id }, {}, MediaProgress.rawAttributes)
 
         await this.reload()
       }
