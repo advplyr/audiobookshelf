@@ -56,7 +56,9 @@ function startMock() {
     includeAcr: true,
     failLicense: false,
     delayMs: 0,
-    accessToken: 'access-1'
+    accessToken: 'access-1',
+    nextAccount: 1,
+    byToken: {}
   }
   const server = http.createServer(async (req, res) => {
     const url = new URL(req.url, 'http://127.0.0.1')
@@ -80,12 +82,20 @@ function startMock() {
     }
     if (url.pathname === '/auth/register' && req.method === 'POST') {
       mock.registerHits++
+      const n = mock.nextAccount++
+      const adp = n === 1 ? 'adp-1' : `adp-${n}`
+      const access = n === 1 ? mock.accessToken : `access-${n}`
+      const refresh = n === 1 ? 'refresh-1' : `refresh-${n}`
+      mock.byToken[adp] = {
+        positions: n === 1 ? mock.positions : {},
+        libraryAcrs: n === 1 ? mock.libraryAcrs : {}
+      }
       return send(200, {
         response: {
           success: {
             tokens: {
-              bearer: { access_token: mock.accessToken, refresh_token: 'refresh-1', expires_in: 3600 },
-              mac_dms: { adp_token: 'adp-1', device_private_key: privateKeyPem }
+              bearer: { access_token: access, refresh_token: refresh, expires_in: 3600 },
+              mac_dms: { adp_token: adp, device_private_key: privateKeyPem }
             }
           }
         }
@@ -106,8 +116,9 @@ function startMock() {
       if (!req.headers['x-adp-signature']) return send(401, {})
       const asins = (url.searchParams.get('asins') || '').split(',').filter(Boolean)
       const annots = []
+      const library = mock.byToken[req.headers['x-adp-token']] || { positions: mock.positions }
       for (const asin of asins) {
-        const position = mock.positions[asin]
+        const position = library.positions[asin]
         if (!position) continue
         const annot = {
           asin,
@@ -124,14 +135,16 @@ function startMock() {
     }
     if (url.pathname === '/1.0/library' && req.method === 'GET') {
       mock.libraryHits++
-      const items = Object.entries(mock.libraryAcrs).map(([asin, acr]) => ({ asin, acr }))
+      const library = mock.byToken[req.headers['x-adp-token']] || { libraryAcrs: mock.libraryAcrs }
+      const items = Object.entries(library.libraryAcrs || {}).map(([asin, acr]) => ({ asin, acr }))
       return send(200, { items })
     }
     if (url.pathname.startsWith('/1.0/library/') && req.method === 'GET') {
       mock.libraryHits++
       const asin = decodeURIComponent(url.pathname.split('/').pop())
-      if (!mock.libraryAcrs[asin]) return send(404, {})
-      return send(200, { asin, acr: mock.libraryAcrs[asin] })
+      const library = mock.byToken[req.headers['x-adp-token']] || { libraryAcrs: mock.libraryAcrs }
+      if (!library.libraryAcrs?.[asin]) return send(404, {})
+      return send(200, { asin, acr: library.libraryAcrs[asin] })
     }
     if (url.pathname.startsWith('/1.0/lastpositions/') && req.method === 'PUT') {
       mock.putHits++
@@ -256,7 +269,7 @@ describe('Audible progress sync', function () {
         now: () => new Date(nowMs)
       })
       manager = new AudibleSyncManager({ sessions: [] }, client)
-      manager.init(SECRET, { schedule: false })
+      await manager.init(SECRET, { schedule: false })
 
       user = await Database.userModel.createRootUser('root', 'hash')
       user.mediaProgresses = []
@@ -324,7 +337,9 @@ describe('Audible progress sync', function () {
     it('stores encrypted credentials, hides them from status, and deregisters on disconnect', async () => {
       const status = await connect()
       expect(status.connected).to.equal(true)
-      expect(status.marketplace).to.equal('us')
+      expect(status.accounts).to.have.length(1)
+      expect(status.accounts[0].marketplace).to.equal('us')
+      expect(status.accounts[0].label).to.equal('US')
       expect(status.enabled).to.equal(true)
       expect(status.intervalMinutes).to.equal(0)
       expect(status.pullTimeoutSeconds).to.equal(3)
@@ -333,19 +348,19 @@ describe('Audible progress sync', function () {
       expect(row.credentials).to.not.include('access-1')
       expect(row.credentials).to.not.include('refresh-1')
       expect(row.credentials).to.not.include('PRIVATE KEY')
-      const loaded = await Database.audibleAccountModel.loadPlain(user.id, deriveKey(SECRET))
+      const loaded = (await Database.audibleAccountModel.listPlain(user.id, deriveKey(SECRET)))[0]
       expect(loaded.credentials.accessToken).to.equal('access-1')
-      expect(loaded.intervalMinutes).to.equal(0)
       let rejected = false
       try {
-        await Database.audibleAccountModel.loadPlain(user.id, deriveKey('wrong-secret'))
+        await Database.audibleAccountModel.listPlain(user.id, deriveKey('wrong-secret'))
       } catch {
         rejected = true
       }
       expect(rejected).to.equal(true)
-      const listed = await Database.audibleAccountModel.listSweepAccounts(deriveKey(SECRET))
+      const listed = await Database.audibleUserSettingsModel.listSweepUsers()
       expect(listed).to.have.length(0)
-      expect(sweepDue(loaded, nowMs + 24 * 60 * 60 * 1000)).to.equal(false)
+      const settings = await Database.audibleUserSettingsModel.loadOrDefault(user.id)
+      expect(sweepDue(settings, nowMs + 24 * 60 * 60 * 1000)).to.equal(false)
 
       const ctx = { audibleSyncManager: manager }
       const off = capture()
@@ -363,14 +378,14 @@ describe('Audible progress sync', function () {
 
     it('refreshes an expired access token and persists the new one', async () => {
       await connect()
-      const account = await Database.audibleAccountModel.loadPlain(user.id, deriveKey(SECRET))
+      const account = (await Database.audibleAccountModel.listPlain(user.id, deriveKey(SECRET)))[0]
       account.credentials.expiresAt = nowMs - 60 * 1000
       await Database.audibleAccountModel.savePlain(account, deriveKey(SECRET))
       httpMock.mock.positions.B00TEST001 = { positionMs: 12000, lastUpdated: nowMs, status: 'Exists', acr: 'ACR1' }
       const result = await manager.syncNow(user)
       expect(result.pulled).to.be.at.least(1)
       expect(httpMock.mock.refreshHits).to.be.at.least(1)
-      const saved = await Database.audibleAccountModel.loadPlain(user.id, deriveKey(SECRET))
+      const saved = (await Database.audibleAccountModel.listPlain(user.id, deriveKey(SECRET)))[0]
       expect(saved.credentials.accessToken).to.equal('access-2')
     })
 
@@ -427,7 +442,8 @@ describe('Audible progress sync', function () {
       const result = await manager.syncNow(user)
       expect(result.pushed).to.equal(1)
       expect(httpMock.mock.putBodies.at(-1).acr).to.equal('ACR-LIBRARY')
-      expect(await Database.audibleAcrModel.cached(user.id, 'B00TEST001')).to.equal('ACR-LIBRARY')
+      const accountId = (await Database.audibleAccountModel.findOne({ where: { userId: user.id } })).id
+      expect(await Database.audibleAcrModel.cached(accountId, 'B00TEST001')).to.equal('ACR-LIBRARY')
     })
 
     it('cools down open pulls for 45 seconds per user and ASIN', async () => {
@@ -469,7 +485,10 @@ describe('Audible progress sync', function () {
     it('throttles playback pushes to 3 minutes and flushes on close', async () => {
       await connect()
       httpMock.mock.positions.B00TEST001 = { positionMs: 1000, lastUpdated: nowMs - 60 * 1000, status: 'Exists', acr: 'ACR1' }
-      await setProgress(20, nowMs)
+      await manager.pullForRequest(user, libraryItem)
+      await Database.sequelize.query('UPDATE "mediaProgresses" SET "currentTime" = 20, "updatedAt" = :updatedAt WHERE "userId" = :userId', {
+        replacements: { updatedAt: new Date(nowMs), userId: user.id }
+      })
       httpMock.mock.putHits = 0
       manager.pushItem(user.id, libraryItem.id, null, false)
       await manager.drain()
@@ -522,6 +541,101 @@ describe('Audible progress sync', function () {
       expect(off.body.enabled).to.equal(false)
       expect(off.body.intervalMinutes).to.equal(0)
     })
+
+    async function connectAnother(marketplace, label) {
+      const ctx = { audibleSyncManager: manager }
+      const started = capture()
+      await AudibleController.connect.call(ctx, { user, body: { marketplace, label } }, started)
+      expect(started.statusCode).to.equal(200)
+      const done = capture()
+      await AudibleController.complete.call(
+        ctx,
+        { user, body: { redirectUrl: 'https://www.amazon.com/ap/maplanding?openid.oa2.authorization_code=AUTHCODE', label } },
+        done
+      )
+      expect(done.statusCode).to.equal(200)
+      await manager.drain()
+      return done.body
+    }
+
+    it('links a second account without replacing the first and enforces ownership', async () => {
+      const first = await connect()
+      expect(first.accounts).to.have.length(1)
+      const second = await connectAnother('uk', 'Family UK')
+      expect(second.accounts).to.have.length(2)
+      expect(second.accounts.map((account) => account.label)).to.include('Family UK')
+      expect(JSON.stringify(second)).to.not.include('PRIVATE KEY')
+
+      const other = await Database.userModel.createRootUser('other', 'hash')
+      const ctx = { audibleSyncManager: manager }
+      const denied = capture()
+      await AudibleController.updateAccount.call(ctx, { user: other, params: { accountId: second.accounts[0].id }, body: { label: 'Nope' } }, denied)
+      expect(denied.statusCode).to.equal(404)
+      const deniedDelete = capture()
+      await AudibleController.disconnectAccount.call(ctx, { user: other, params: { accountId: second.accounts[0].id } }, deniedDelete)
+      expect(deniedDelete.statusCode).to.equal(404)
+
+      const renamed = capture()
+      await AudibleController.updateAccount.call(ctx, { user, params: { accountId: second.accounts[1].id }, body: { label: 'UK shelf', enabled: false } }, renamed)
+      expect(renamed.statusCode).to.equal(200)
+      const uk = renamed.body.accounts.find((account) => account.id === second.accounts[1].id)
+      expect(uk.label).to.equal('UK shelf')
+      expect(uk.enabled).to.equal(false)
+
+      const removed = capture()
+      await AudibleController.disconnectAccount.call(ctx, { user, params: { accountId: second.accounts[1].id } }, removed)
+      expect(removed.body.accounts).to.have.length(1)
+      expect(removed.body.connected).to.equal(true)
+    })
+
+    it('routes ASINs across two accounts and keeps the newest shared position', async () => {
+      await connect()
+      await connectAnother('uk', 'UK')
+      const library = await Database.libraryModel.findOne()
+      const folder = await Database.libraryFolderModel.findOne()
+      async function addBook(asin, title) {
+        const created = await Database.bookModel.create({
+          title,
+          asin,
+          duration: 100,
+          audioFiles: [],
+          tags: [],
+          narrators: [],
+          genres: [],
+          chapters: []
+        })
+        const item = await Database.libraryItemModel.create({
+          libraryFiles: [],
+          mediaId: created.id,
+          mediaType: 'book',
+          libraryId: library.id,
+          libraryFolderId: folder.id,
+          isMissing: false
+        })
+        return { book: created, item }
+      }
+      const first = await addBook('B00ACCT001', 'Only US')
+      const second = await addBook('B00ACCT002', 'Only UK')
+      const shared = await addBook('B00ACCT003', 'Shared')
+
+      httpMock.mock.byToken['adp-1'].positions = {
+        B00ACCT001: { positionMs: 11000, lastUpdated: nowMs, status: 'Exists', acr: 'ACR-A1' },
+        B00ACCT003: { positionMs: 20000, lastUpdated: nowMs - 60 * 1000, status: 'Exists', acr: 'ACR-A3' }
+      }
+      httpMock.mock.byToken['adp-2'].positions = {
+        B00ACCT002: { positionMs: 22000, lastUpdated: nowMs, status: 'Exists', acr: 'ACR-B2' },
+        B00ACCT003: { positionMs: 45000, lastUpdated: nowMs, status: 'Exists', acr: 'ACR-B3' }
+      }
+
+      const result = await manager.syncNow(user)
+      expect(result.pulled).to.be.at.least(3)
+      const usOnly = await Database.mediaProgressModel.findOne({ where: { userId: user.id, mediaItemId: first.book.id } })
+      const ukOnly = await Database.mediaProgressModel.findOne({ where: { userId: user.id, mediaItemId: second.book.id } })
+      const both = await Database.mediaProgressModel.findOne({ where: { userId: user.id, mediaItemId: shared.book.id } })
+      expect(Number(usOnly.currentTime)).to.equal(11)
+      expect(Number(ukOnly.currentTime)).to.equal(22)
+      expect(Number(both.currentTime)).to.equal(45)
+    })
   })
 
   describe('playback hooks fail open', () => {
@@ -558,11 +672,20 @@ describe('Audible progress sync', function () {
       try {
         await queryInterface.createTable('users', { id: { type: Sequelize.UUID, primaryKey: true } })
         await up({ context: { queryInterface, logger: Logger } })
+        expect(await queryInterface.tableExists('audibleUserSettings')).to.equal(true)
         expect(await queryInterface.tableExists('audibleAccounts')).to.equal(true)
         expect(await queryInterface.tableExists('audiblePendingLogins')).to.equal(true)
         expect(await queryInterface.tableExists('audibleAcrs')).to.equal(true)
+        const accountColumns = await queryInterface.describeTable('audibleAccounts')
+        expect(accountColumns.label).to.exist
+        expect(accountColumns.userId).to.exist
+        const pendingColumns = await queryInterface.describeTable('audiblePendingLogins')
+        expect(pendingColumns.label).to.exist
+        const acrColumns = await queryInterface.describeTable('audibleAcrs')
+        expect(acrColumns.accountId).to.exist
         await up({ context: { queryInterface, logger: Logger } })
         await down({ context: { queryInterface, logger: Logger } })
+        expect(await queryInterface.tableExists('audibleUserSettings')).to.equal(false)
         expect(await queryInterface.tableExists('audibleAccounts')).to.equal(false)
         expect(await queryInterface.tableExists('audiblePendingLogins')).to.equal(false)
         expect(await queryInterface.tableExists('audibleAcrs')).to.equal(false)

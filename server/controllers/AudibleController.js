@@ -22,7 +22,7 @@ class AudibleController {
 
   /**
    * POST /api/me/audible/connect
-   * Body: { marketplace }
+   * Body: { marketplace, label? }
    */
   async connect(req, res) {
     try {
@@ -30,7 +30,10 @@ class AudibleController {
       if (!marketplace || typeof marketplace !== 'string') {
         return res.status(400).send('Unsupported Audible marketplace')
       }
-      res.json(await this.audibleSyncManager.connect(req.user, marketplace))
+      if (req.body?.label !== undefined && typeof req.body.label !== 'string') {
+        return res.status(400).send('label must be a string')
+      }
+      res.json(await this.audibleSyncManager.connect(req.user, marketplace, req.body?.label))
     } catch (error) {
       sendAudibleError(res, error)
     }
@@ -38,7 +41,7 @@ class AudibleController {
 
   /**
    * POST /api/me/audible/complete
-   * Body: { redirectUrl }
+   * Body: { redirectUrl, label? }
    */
   async complete(req, res) {
     try {
@@ -46,7 +49,10 @@ class AudibleController {
       if (!redirectUrl || typeof redirectUrl !== 'string') {
         return res.status(400).send('Redirect URL is missing the Amazon authorization code')
       }
-      res.json(await this.audibleSyncManager.complete(req.user, redirectUrl))
+      if (req.body?.label !== undefined && typeof req.body.label !== 'string') {
+        return res.status(400).send('label must be a string')
+      }
+      res.json(await this.audibleSyncManager.complete(req.user, redirectUrl, req.body?.label))
     } catch (error) {
       sendAudibleError(res, error)
     }
@@ -65,11 +71,39 @@ class AudibleController {
   }
 
   /**
+   * PATCH /api/me/audible/accounts/:accountId
+   * Body: { label?, enabled? }
+   */
+  async updateAccount(req, res) {
+    try {
+      res.json(await this.audibleSyncManager.updateAccount(req.user, req.params.accountId, req.body || {}))
+    } catch (error) {
+      sendAudibleError(res, error)
+    }
+  }
+
+  /**
    * POST /api/me/audible/sync
+   * Body: { accountId? }
    */
   async syncNow(req, res) {
     try {
-      res.json(await this.audibleSyncManager.syncNow(req.user))
+      const accountId = req.body?.accountId
+      if (accountId !== undefined && accountId !== null && accountId !== '' && typeof accountId !== 'string') {
+        return res.status(400).send('accountId must be a string')
+      }
+      res.json(await this.audibleSyncManager.syncNow(req.user, accountId || null))
+    } catch (error) {
+      sendAudibleError(res, error)
+    }
+  }
+
+  /**
+   * DELETE /api/me/audible/accounts/:accountId
+   */
+  async disconnectAccount(req, res) {
+    try {
+      res.json(await this.audibleSyncManager.disconnectAccount(req.user, req.params.accountId))
     } catch (error) {
       sendAudibleError(res, error)
     }

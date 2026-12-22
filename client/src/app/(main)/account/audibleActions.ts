@@ -19,14 +19,23 @@ export type AudibleSyncResult = {
   at?: number
 }
 
+export type AudibleLinkedAccount = {
+  id: string
+  label: string
+  marketplace: string
+  enabled: boolean
+  lastSyncAt: number | null
+  lastResult: AudibleSyncResult | null
+}
+
 export type AudibleStatus = {
   connected: boolean
-  marketplace?: string
   enabled: boolean
   intervalMinutes: number
   pullTimeoutSeconds: number
   lastSyncAt: number | null
   lastResult: AudibleSyncResult | null
+  accounts: AudibleLinkedAccount[]
   marketplaces: AudibleMarketplace[]
 }
 
@@ -52,13 +61,13 @@ export async function getAudibleStatus(): Promise<AudibleResult<AudibleStatus>> 
   }
 }
 
-export async function startAudibleLogin(marketplace: string): Promise<AudibleResult<AudibleConnectStart>> {
+export async function startAudibleLogin(marketplace: string, label?: string): Promise<AudibleResult<AudibleConnectStart>> {
   try {
     return {
       ok: true,
       data: await apiRequest<AudibleConnectStart>('/api/me/audible/connect', {
         method: 'POST',
-        body: JSON.stringify({ marketplace })
+        body: JSON.stringify({ marketplace, label })
       })
     }
   } catch (error) {
@@ -66,13 +75,13 @@ export async function startAudibleLogin(marketplace: string): Promise<AudibleRes
   }
 }
 
-export async function completeAudibleLogin(redirectUrl: string): Promise<AudibleResult<AudibleStatus>> {
+export async function completeAudibleLogin(redirectUrl: string, label?: string): Promise<AudibleResult<AudibleStatus>> {
   try {
     return {
       ok: true,
       data: await apiRequest<AudibleStatus>('/api/me/audible/complete', {
         method: 'POST',
-        body: JSON.stringify({ redirectUrl })
+        body: JSON.stringify({ redirectUrl, label })
       })
     }
   } catch (error) {
@@ -98,9 +107,37 @@ export async function updateAudibleSettings(patch: {
   }
 }
 
-export async function syncAudibleNow(): Promise<AudibleResult<AudibleSyncResult>> {
+export async function updateAudibleAccount(accountId: string, patch: { label?: string; enabled?: boolean }): Promise<AudibleResult<AudibleStatus>> {
   try {
-    return { ok: true, data: await apiRequest<AudibleSyncResult>('/api/me/audible/sync', { method: 'POST' }) }
+    return {
+      ok: true,
+      data: await apiRequest<AudibleStatus>(`/api/me/audible/accounts/${accountId}`, {
+        method: 'PATCH',
+        body: JSON.stringify(patch)
+      })
+    }
+  } catch (error) {
+    return failure(error)
+  }
+}
+
+export async function syncAudibleNow(accountId?: string): Promise<AudibleResult<AudibleSyncResult>> {
+  try {
+    return {
+      ok: true,
+      data: await apiRequest<AudibleSyncResult>('/api/me/audible/sync', {
+        method: 'POST',
+        body: JSON.stringify(accountId ? { accountId } : {})
+      })
+    }
+  } catch (error) {
+    return failure(error)
+  }
+}
+
+export async function disconnectAudibleAccount(accountId: string): Promise<AudibleResult<AudibleStatus>> {
+  try {
+    return { ok: true, data: await apiRequest<AudibleStatus>(`/api/me/audible/accounts/${accountId}`, { method: 'DELETE' }) }
   } catch (error) {
     return failure(error)
   }

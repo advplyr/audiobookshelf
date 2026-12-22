@@ -4,6 +4,7 @@ const { encryptString, decryptString } = require('../audibleSync/crypto')
 /**
  * In-progress PKCE login. The verifier and device serial are encrypted and
  * deleted as soon as the redirect is exchanged or the login expires.
+ * A new connect replaces any login already in progress for that user.
  */
 class AudiblePendingLogin extends Model {
   /**
@@ -15,6 +16,10 @@ class AudiblePendingLogin extends Model {
         userId: {
           type: DataTypes.UUID,
           primaryKey: true
+        },
+        label: {
+          type: DataTypes.STRING,
+          allowNull: true
         },
         payload: {
           type: DataTypes.TEXT,
@@ -46,7 +51,7 @@ class AudiblePendingLogin extends Model {
 
   /**
    * @param {string} userId
-   * @param {{ marketplace: string, serial: string, verifier: string }} pending
+   * @param {{ marketplace: string, serial: string, verifier: string, label: string }} pending
    * @param {number} expiresAt
    * @param {Buffer} key
    */
@@ -54,10 +59,10 @@ class AudiblePendingLogin extends Model {
     const payload = encryptString(key, JSON.stringify(pending))
     const existing = await this.findByPk(userId)
     if (existing) {
-      await existing.update({ payload, expiresAt })
+      await existing.update({ payload, expiresAt, label: pending.label || null })
       return existing
     }
-    return this.create({ userId, payload, expiresAt })
+    return this.create({ userId, payload, expiresAt, label: pending.label || null })
   }
 
   /**
@@ -79,7 +84,9 @@ class AudiblePendingLogin extends Model {
       error.statusCode = 400
       throw error
     }
-    return JSON.parse(decryptString(key, row.payload))
+    const pending = JSON.parse(decryptString(key, row.payload))
+    if (!pending.label && row.label) pending.label = row.label
+    return pending
   }
 }
 

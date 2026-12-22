@@ -178,7 +178,9 @@ class ApiRouter {
     this.router.post('/me/audible/connect', AudibleController.connect.bind(this))
     this.router.post('/me/audible/complete', AudibleController.complete.bind(this))
     this.router.patch('/me/audible', AudibleController.update.bind(this))
+    this.router.patch('/me/audible/accounts/:accountId', AudibleController.updateAccount.bind(this))
     this.router.post('/me/audible/sync', AudibleController.syncNow.bind(this))
+    this.router.delete('/me/audible/accounts/:accountId', AudibleController.disconnectAccount.bind(this))
     this.router.delete('/me/audible', AudibleController.disconnect.bind(this))
 
     this.router.get('/me', MeController.getCurrentUser.bind(this))

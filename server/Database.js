@@ -157,6 +157,11 @@ class Database {
     return this.models.device
   }
 
+  /** @type {typeof import('./models/AudibleUserSettings')} */
+  get audibleUserSettingsModel() {
+    return this.models.audibleUserSettings
+  }
+
   /** @type {typeof import('./models/AudibleAccount')} */
   get audibleAccountModel() {
     return this.models.audibleAccount
@@ -331,6 +336,7 @@ class Database {
 
   buildModels(force = false) {
     require('./models/User').init(this.sequelize)
+    require('./models/AudibleUserSettings').init(this.sequelize)
     require('./models/AudibleAccount').init(this.sequelize)
     require('./models/AudiblePendingLogin').init(this.sequelize)
     require('./models/AudibleAcr').init(this.sequelize)

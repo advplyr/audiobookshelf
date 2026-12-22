@@ -244,7 +244,7 @@ class Server {
     // Create or set JWT secret in token manager
     await this.auth.tokenManager.initTokenSecret()
     try {
-      this.audibleSyncManager.init(this.auth.tokenManager.TokenSecret)
+      await this.audibleSyncManager.init(this.auth.tokenManager.TokenSecret)
     } catch (error) {
       Logger.error(`[Server] Audible sync disabled: ${error.message}`)
     }

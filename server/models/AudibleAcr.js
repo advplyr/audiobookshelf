@@ -1,8 +1,8 @@
 const { DataTypes, Model } = require('sequelize')
 
 /**
- * Per-user Audible content reference (ACR) cache. An ACR is required to push a
- * position; it is not a credential, but it is still scoped to the user who owns it.
+ * Audible content reference (ACR) cache, keyed by linked account and ASIN.
+ * An ACR is required to push a position.
  */
 class AudibleAcr extends Model {
   /**
@@ -11,7 +11,7 @@ class AudibleAcr extends Model {
   static init(sequelize) {
     super.init(
       {
-        userId: {
+        accountId: {
           type: DataTypes.UUID,
           primaryKey: true
         },
@@ -32,41 +32,53 @@ class AudibleAcr extends Model {
       }
     )
 
-    const { user } = sequelize.models
-    user.hasMany(AudibleAcr, { foreignKey: 'userId', onDelete: 'CASCADE' })
-    AudibleAcr.belongsTo(user, { foreignKey: 'userId' })
+    const { audibleAccount } = sequelize.models
+    audibleAccount.hasMany(AudibleAcr, { foreignKey: 'accountId', onDelete: 'CASCADE' })
+    AudibleAcr.belongsTo(audibleAccount, { foreignKey: 'accountId' })
   }
 
   /**
-   * @param {string} userId
+   * @param {string} accountId
    * @param {string} asin
    * @returns {Promise<string>}
    */
-  static async cached(userId, asin) {
-    const row = await this.findOne({ where: { userId, asin } })
+  static async cached(accountId, asin) {
+    const row = await this.findOne({ where: { accountId, asin } })
     return row?.acr || ''
   }
 
   /**
-   * @param {string} userId
+   * @param {string} accountId
    * @param {string} asin
    * @param {string} acr
    */
-  static async put(userId, asin, acr) {
+  static async put(accountId, asin, acr) {
     if (!acr) return
-    const existing = await this.findOne({ where: { userId, asin } })
+    const existing = await this.findOne({ where: { accountId, asin } })
     if (existing) {
       if (existing.acr !== acr) await existing.update({ acr })
       return
     }
-    await this.create({ userId, asin, acr })
+    await this.create({ accountId, asin, acr })
   }
 
   /**
-   * @param {string} userId
+   * Accounts that already have an ACR cached for this ASIN.
+   * @param {string[]} accountIds
+   * @param {string} asin
+   * @returns {Promise<string[]>}
    */
-  static async removeForUser(userId) {
-    await this.destroy({ where: { userId } })
+  static async owners(accountIds, asin) {
+    if (!accountIds.length) return []
+    const rows = await this.findAll({ where: { accountId: accountIds, asin } })
+    return rows.map((row) => row.accountId)
+  }
+
+  /**
+   * @param {string} accountId
+   */
+  static async removeForAccount(accountId) {
+    await this.destroy({ where: { accountId } })
   }
 }
 
