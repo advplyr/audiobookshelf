@@ -342,9 +342,10 @@ class CollectionController {
     // Get collection books already in collection
     /** @type {import('../models/CollectionBook')[]} */
     const collectionBooks = await req.collection.getCollectionBooks()
-
-    let order = collectionBooks.length + 1
+    const addToTop = req.body.addToTop === true
+    const existingCount = collectionBooks.length
     const collectionBooksToAdd = []
+
     let hasUpdated = false
 
     // Check and set new collection books to add
@@ -353,7 +354,7 @@ class CollectionController {
         collectionBooksToAdd.push({
           collectionId: req.collection.id,
           bookId: libraryItem.mediaId,
-          order: order++
+          order: (addToTop ? 0 : existingCount) + collectionBooksToAdd.length + 1
         })
         hasUpdated = true
       } else {
@@ -363,7 +364,16 @@ class CollectionController {
 
     let jsonExpanded = null
     if (hasUpdated) {
-      await Database.collectionBookModel.bulkCreate(collectionBooksToAdd, { ignoreDuplicates: true })
+       await Database.sequelize.transaction(async (transaction) => {
+         if (addToTop) {
+           await Database.collectionBookModel.increment('order', {
+             by: collectionBooksToAdd.length,
+             where: { collectionId: req.collection.id },
+             transaction
+           })
+         }
+         await Database.collectionBookModel.bulkCreate(collectionBooksToAdd, { ignoreDuplicates: true, transaction })
+       })
 
       jsonExpanded = await req.collection.getOldJsonExpanded(req.user)
       if (jsonExpanded) SocketAuthority.clientEmitter(req.user.id, 'collection_updated', jsonExpanded)
