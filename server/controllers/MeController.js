@@ -237,6 +237,9 @@ class MeController {
    * @param {Response} res
    */
   async getMediaProgress(req, res) {
+    if (this.audibleSyncManager && !req.params.episodeId) {
+      await this.audibleSyncManager.pullByLibraryItemId(req.user, req.params.id)
+    }
     const mediaProgress = req.user.getOldMediaProgress(req.params.id, req.params.episodeId || null)
     if (!mediaProgress) {
       return res.sendStatus(404)
@@ -284,6 +287,9 @@ class MeController {
     }
 
     SocketAuthority.clientEmitter(req.user.id, 'user_updated', req.user.toOldJSONForBrowser())
+    if (this.audibleSyncManager && !req.params.episodeId) {
+      this.audibleSyncManager.pushItem(req.user.id, req.params.libraryItemId, null, true)
+    }
     res.sendStatus(200)
   }
 

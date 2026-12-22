@@ -157,6 +157,21 @@ class Database {
     return this.models.device
   }
 
+  /** @type {typeof import('./models/AudibleAccount')} */
+  get audibleAccountModel() {
+    return this.models.audibleAccount
+  }
+
+  /** @type {typeof import('./models/AudiblePendingLogin')} */
+  get audiblePendingLoginModel() {
+    return this.models.audiblePendingLogin
+  }
+
+  /** @type {typeof import('./models/AudibleAcr')} */
+  get audibleAcrModel() {
+    return this.models.audibleAcr
+  }
+
   /**
    * Check if db file exists
    * @returns {boolean}
@@ -316,6 +331,9 @@ class Database {
 
   buildModels(force = false) {
     require('./models/User').init(this.sequelize)
+    require('./models/AudibleAccount').init(this.sequelize)
+    require('./models/AudiblePendingLogin').init(this.sequelize)
+    require('./models/AudibleAcr').init(this.sequelize)
     require('./models/Session').init(this.sequelize)
     require('./models/ApiKey').init(this.sequelize)
     require('./models/Library').init(this.sequelize)
