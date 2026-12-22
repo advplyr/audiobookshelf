@@ -220,7 +220,7 @@ class NunicodeDownloader extends ZippedAssetDownloader {
 }
 
 class Binary {
-  constructor(name, type, envVariable, validVersions, source, required = true) {
+  constructor(name, type, envVariable, validVersions, source, required = true, acceptedVersionRange = null) {
     if (!name) throw new Error('Binary name is required')
     this.name = name
     if (!type) throw new Error('Binary type is required')
@@ -233,13 +233,16 @@ class Binary {
     this.source = source
     this.fileName = this.getFileName()
     this.required = required
+    // Optional [minVersion, maxVersionExclusive) range accepted for binaries
+    // found on the system (e.g. from PATH), in addition to validVersions.
+    this.acceptedVersionRange = acceptedVersionRange
     this.exec = exec
   }
 
   async find(mainInstallDir, altInstallDir) {
     // 1. check path specified in environment variable
     const defaultPath = process.env[this.envVariable]
-    if (await this.isGood(defaultPath)) return defaultPath
+    if (await this.isGood(defaultPath, true)) return defaultPath
     // 2. find the first instance of the binary in the PATH environment variable
     if (this.type === 'executable') {
       const whichPath = which.sync(this.fileName, { nothrow: true })
@@ -278,23 +281,55 @@ class Binary {
     }
   }
 
-  async isExecutableVersionValid(executablePath) {
+  async getExecutableVersion(executablePath) {
+    const { stdout } = await this.exec('"' + executablePath + '"' + ' -version')
+    return stdout.match(/version\s+n?([\d]+(?:\.[\d]+)*)/)?.[1] || null
+  }
+
+  static compareVersions(a, b) {
+    const aParts = a.split('.').map(Number)
+    const bParts = b.split('.').map(Number)
+    for (let i = 0; i < Math.max(aParts.length, bParts.length); i++) {
+      const diff = (aParts[i] || 0) - (bParts[i] || 0)
+      if (diff) return diff
+    }
+    return 0
+  }
+
+  isVersionAccepted(version) {
+    if (this.validVersions.some((validVersion) => version.startsWith(validVersion))) return true
+    if (!this.acceptedVersionRange) return false
+    const [minVersion, maxVersionExclusive] = this.acceptedVersionRange
+    return Binary.compareVersions(version, minVersion) >= 0 && Binary.compareVersions(version, maxVersionExclusive) < 0
+  }
+
+  async isExecutableVersionValid(executablePath, explicitlyConfigured = false) {
     try {
-      const { stdout } = await this.exec('"' + executablePath + '"' + ' -version')
-      const version = stdout.match(/version\s([\d\.]+)/)?.[1]
-      if (!version) return false
-      return this.validVersions.some((validVersion) => version.startsWith(validVersion))
+      const version = await this.getExecutableVersion(executablePath)
+      if (!version) {
+        Logger.warn(`[Binary] Could not determine version of ${this.name} at ${executablePath}`)
+        return false
+      }
+      if (this.isVersionAccepted(version)) return true
+      // A path the administrator set explicitly (e.g. FFMPEG_PATH) is trusted
+      // as long as the binary runs, even outside the tested version range.
+      if (explicitlyConfigured) {
+        Logger.warn(`[Binary] Using ${this.name} ${version} at ${executablePath} from ${this.envVariable}, which is outside the tested version range`)
+        return true
+      }
+      Logger.warn(`[Binary] ${this.name} ${version} at ${executablePath} is not a supported version`)
+      return false
     } catch (err) {
       Logger.error(`[Binary] Failed to check version of ${executablePath}`, err)
       return false
     }
   }
 
-  async isGood(binaryPath) {
+  async isGood(binaryPath, explicitlyConfigured = false) {
     try {
       if (!binaryPath || !(await fs.pathExists(binaryPath))) return false
       if (this.type === 'library') return await this.isLibraryVersionValid(binaryPath)
-      else if (this.type === 'executable') return await this.isExecutableVersionValid(binaryPath)
+      else if (this.type === 'executable') return await this.isExecutableVersionValid(binaryPath, explicitlyConfigured)
       else return true
     } catch (err) {
       Logger.error(`[Binary] Failed to check ${this.type} ${this.name} at ${binaryPath}`, err)
@@ -322,8 +357,10 @@ const nunicode = new NunicodeDownloader()
 
 class BinaryManager {
   defaultRequiredBinaries = [
-    new Binary('ffmpeg', 'executable', 'FFMPEG_PATH', ['5.1'], ffbinaries), // ffmpeg executable
-    new Binary('ffprobe', 'executable', 'FFPROBE_PATH', ['5.1'], ffbinaries), // ffprobe executable
+    // Download ffmpeg 5.1 if needed, but accept a system ffmpeg >= 5.1 and < 9
+    // (9.0 has known compatibility issues, see #5481).
+    new Binary('ffmpeg', 'executable', 'FFMPEG_PATH', ['5.1'], ffbinaries, true, ['5.1', '9']), // ffmpeg executable
+    new Binary('ffprobe', 'executable', 'FFPROBE_PATH', ['5.1'], ffbinaries, true, ['5.1', '9']), // ffprobe executable
     new Binary('libnusqlite3', 'library', 'NUSQLITE3_PATH', ['1.2'], nunicode, false) // nunicode sqlite3 extension
   ]
 
