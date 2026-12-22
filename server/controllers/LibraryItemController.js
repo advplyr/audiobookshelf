@@ -786,6 +786,10 @@ class LibraryItemController {
       return res.sendStatus(400)
     }
 
+    if (!ensureUserCanAccessLibraryItemsForBatch(req, res, libraryItems)) {
+      return
+    }
+
     res.sendStatus(200)
 
     const reqBodyOptions = req.body.options || {}
@@ -837,10 +841,18 @@ class LibraryItemController {
       where: {
         id: req.body.libraryItemIds
       },
-      attributes: ['id', 'libraryId', 'isFile']
+      attributes: ['id', 'mediaId', 'libraryId', 'isFile', 'mediaType'],
+      include: [
+        { model: Database.bookModel, attributes: ['id', 'explicit', 'tags'] },
+        { model: Database.podcastModel, attributes: ['id', 'explicit', 'tags'] }
+      ]
     })
     if (!libraryItems?.length) {
       return res.sendStatus(400)
+    }
+
+    if (!ensureUserCanAccessLibraryItemsForBatch(req, res, libraryItems)) {
+      return
     }
 
     res.sendStatus(200)
