@@ -587,7 +587,7 @@ class LibraryController {
     // Re-order libraries
     await Database.libraryModel.resetDisplayOrder()
 
-    SocketAuthority.emitter('library_removed', libraryJson)
+    SocketAuthority.libraryEmitter('library_removed', libraryJson, libraryJson.id)
 
     // Remove library filter data
     if (Database.libraryFilterData[req.library.id]) {
@@ -787,6 +787,10 @@ class LibraryController {
     if (!series || series.libraryId !== req.library.id) return res.sendStatus(404)
 
     const libraryItemsInSeries = await libraryItemsBookFilters.getLibraryItemsForSeries(series, req.user)
+    if (!libraryItemsInSeries.length) {
+      Logger.warn(`[LibraryController] User "${req.user.username}" attempted to access series "${series.id}" with no accessible books`)
+      return res.sendStatus(404)
+    }
 
     const seriesJson = series.toOldJSON()
     if (include.includes('progress')) {

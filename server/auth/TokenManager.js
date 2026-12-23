@@ -80,7 +80,9 @@ class TokenManager {
    */
   static isBearerAccessTokenPayload(decoded) {
     if (!decoded?.userId) return false
-    if (decoded.type === 'refresh') return false
+    // Legacy API tokens were signed with only userId and username, and never expired.
+    if (decoded.type !== 'access') return false
+    if (!decoded.exp) return false
     return true
   }
 
@@ -98,30 +100,6 @@ class TokenManager {
     } catch (err) {
       return null
     }
-  }
-
-  /**
-   * Generate a JWT token for a given user
-   * TODO: Old method with no expiration
-   * @deprecated
-   *
-   * @param {{ id:string, username:string }} user
-   * @returns {string}
-   */
-  static generateAccessToken(user) {
-    return jwt.sign({ userId: user.id, username: user.username }, TokenManager.TokenSecret)
-  }
-
-  /**
-   * Function to generate a jwt token for a given user
-   * TODO: Old method with no expiration
-   * @deprecated
-   *
-   * @param {{ id:string, username:string }} user
-   * @returns {string}
-   */
-  generateAccessToken(user) {
-    return TokenManager.generateAccessToken(user)
   }
 
   /**
@@ -325,15 +303,6 @@ class TokenManager {
         return
       }
 
-      // TODO: Temporary flag to report old tokens to users
-      // May be a better place for this but here means we dont have to decode the token again
-      if (!jwt_payload.exp && !user.isOldToken) {
-        Logger.debug(`[TokenManager] User ${user.username} is using an access token without an expiration`)
-        user.isOldToken = true
-      } else if (jwt_payload.exp && user.isOldToken !== undefined) {
-        delete user.isOldToken
-      }
-
       // approve login
       done(null, user)
     }
@@ -509,17 +478,21 @@ class TokenManager {
    * @param {string} refreshToken
    */
   async invalidateAllSessionsForRefreshToken(refreshToken) {
-    if (!refreshToken) return
+    if (typeof refreshToken !== 'string' || !refreshToken) return
 
-    const session = await Database.sessionModel.findOne({
-      where: {
-        [Op.or]: [{ refreshToken: refreshToken }, { lastRefreshToken: refreshToken }]
-      }
-    })
-    if (!session) return
+    try {
+      const session = await Database.sessionModel.findOne({
+        where: {
+          [Op.or]: [{ refreshToken: refreshToken }, { lastRefreshToken: refreshToken }]
+        }
+      })
+      if (!session) return
 
-    const numDeleted = await Database.sessionModel.destroy({ where: { userId: session.userId } })
-    Logger.info(`[TokenManager] Invalidated all JWT sessions for user ${session.userId}, ${numDeleted} deleted`)
+      const numDeleted = await Database.sessionModel.destroy({ where: { userId: session.userId } })
+      Logger.info(`[TokenManager] Invalidated all JWT sessions for user ${session.userId}, ${numDeleted} deleted`)
+    } catch (error) {
+      Logger.error(`[TokenManager] Error invalidating all sessions for refresh token: ${error.message}`)
+    }
   }
 
   /**

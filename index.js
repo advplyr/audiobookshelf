@@ -30,7 +30,13 @@ if (isDev || options['prod-with-dev-env']) {
   if (devEnv.SkipBinariesCheck) process.env.SKIP_BINARIES_CHECK = '1'
   if (devEnv.AllowIframe) process.env.ALLOW_IFRAME = '1'
   if (devEnv.BackupPath) process.env.BACKUP_PATH = devEnv.BackupPath
-  if (devEnv.ReactClientPath) process.env.REACT_CLIENT_PATH = devEnv.ReactClientPath
+  if (devEnv.ReactClientPath) {
+    process.env.REACT_CLIENT_PATH = devEnv.ReactClientPath
+  } else if (!process.env.REACT_CLIENT_PATH) {
+    // Default to the runtime fetched by `npm run fetch-client`
+    const fetchedClientPath = Path.join(global.appRoot, 'client-react')
+    if (require('fs').existsSync(fetchedClientPath)) process.env.REACT_CLIENT_PATH = fetchedClientPath
+  }
   if (devEnv.AllowedDevOrigins) {
     process.env.ALLOWED_DEV_ORIGINS = Array.isArray(devEnv.AllowedDevOrigins) ? devEnv.AllowedDevOrigins.join(',') : String(devEnv.AllowedDevOrigins)
   }
@@ -43,11 +49,20 @@ const inputMetadata = options.metadata ? Path.resolve(options.metadata) : null
 
 const PORT = options.port || process.env.PORT || 3333
 const HOST = options.host || process.env.HOST
+// Keep process.env in sync so the embedded React client calls this server when CLI flags are used.
+process.env.PORT = String(PORT)
+if (HOST) process.env.HOST = HOST
 const CONFIG_PATH = inputConfig || process.env.CONFIG_PATH || Path.resolve('config')
 const METADATA_PATH = inputMetadata || process.env.METADATA_PATH || Path.resolve('metadata')
 const SOURCE = options.source || process.env.SOURCE || 'debian'
 
 const ROUTER_BASE_PATH = process.env.ROUTER_BASE_PATH ?? '/audiobookshelf'
+
+// v3 serves only the React client.
+if (!String(process.env.REACT_CLIENT_PATH || '').trim()) {
+  console.error('REACT_CLIENT_PATH is required')
+  process.exit(1)
+}
 
 console.log(`Running in ${process.env.NODE_ENV} mode.`)
 console.log(`Options: CONFIG_PATH=${CONFIG_PATH}, METADATA_PATH=${METADATA_PATH}, PORT=${PORT}, HOST=${HOST}, SOURCE=${SOURCE}, ROUTER_BASE_PATH=${ROUTER_BASE_PATH}`)

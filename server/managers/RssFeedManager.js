@@ -163,6 +163,10 @@ class RssFeedManager {
    * @param {Response} res
    */
   async getFeed(req, res) {
+    if (req.params.slug?.includes('\0')) {
+      return res.sendStatus(400)
+    }
+
     let feed = await Database.feedModel.findOne({
       where: {
         slug: req.params.slug
@@ -195,6 +199,10 @@ class RssFeedManager {
    * @param {Response} res
    */
   async getFeedItem(req, res) {
+    if (req.params.slug?.includes('\0')) {
+      return res.sendStatus(400)
+    }
+
     const feed = await Database.feedModel.findOne({
       where: {
         slug: req.params.slug
@@ -232,6 +240,10 @@ class RssFeedManager {
    * @param {Response} res
    */
   async getFeedCover(req, res) {
+    if (req.params.slug?.includes('\0')) {
+      return res.sendStatus(400)
+    }
+
     const feed = await Database.feedModel.findOne({
       where: {
         slug: req.params.slug

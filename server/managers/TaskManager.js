@@ -8,10 +8,50 @@ const Task = require('../objects/Task')
  * @property {string[]} [subs]
  */
 
+// Data for these tasks includes server file paths
+const ADMIN_ONLY_TASK_ACTIONS = ['embed-metadata', 'encode-m4b']
+
 class TaskManager {
   constructor() {
     /** @type {Task[]} */
     this.tasks = []
+  }
+
+  /**
+   * Check if a user may see a task.
+   * Admins see every task. Other users see a task only if it passes the task's userFilter,
+   * or, without one, if they can access the task's library. Tasks with no library are admin only.
+   *
+   * @param {import('../models/User')} user
+   * @param {Task} task
+   * @returns {boolean}
+   */
+  userCanSeeTask(user, task) {
+    if (user.isAdminOrUp) return true
+    if (ADMIN_ONLY_TASK_ACTIONS.includes(task.action)) return false
+    if (task.userFilter) return task.userFilter(user)
+    if (!task.data?.libraryId) return false
+    return user.checkCanAccessLibrary(task.data.libraryId)
+  }
+
+  /**
+   * Get the tasks a user may see
+   *
+   * @param {import('../models/User')} user
+   * @returns {Task[]}
+   */
+  getTasksForUser(user) {
+    return this.tasks.filter((task) => this.userCanSeeTask(user, task))
+  }
+
+  /**
+   * Emit task event to users who can see the task
+   *
+   * @param {string} evt
+   * @param {Task} task
+   */
+  emitTaskEvent(evt, task) {
+    SocketAuthority.emitter(evt, task.toJSON(), (user) => this.userCanSeeTask(user, task))
   }
 
   /**
@@ -21,7 +61,7 @@ class TaskManager {
    */
   addTask(task) {
     this.tasks.push(task)
-    SocketAuthority.emitter('task_started', task.toJSON())
+    this.emitTaskEvent('task_started', task)
   }
 
   /**
@@ -32,7 +72,7 @@ class TaskManager {
   taskFinished(task) {
     if (this.tasks.some((t) => t.id === task.id)) {
       this.tasks = this.tasks.filter((t) => t.id !== task.id)
-      SocketAuthority.emitter('task_finished', task.toJSON())
+      this.emitTaskEvent('task_finished', task)
     }
   }
 
@@ -44,10 +84,12 @@ class TaskManager {
    * @param {TaskString|null} descriptionString
    * @param {boolean} showSuccess
    * @param {Object} [data]
+   * @param {(user: import('../models/User')) => boolean} [userFilter] - non-admin users who may see the task (default: users with access to data.libraryId)
    */
-  createAndAddTask(action, titleString, descriptionString, showSuccess, data = {}) {
+  createAndAddTask(action, titleString, descriptionString, showSuccess, data = {}, userFilter = null) {
     const task = new Task()
     task.setData(action, titleString, descriptionString, showSuccess, data)
+    task.userFilter = userFilter
     this.addTask(task)
     return task
   }
@@ -64,7 +106,7 @@ class TaskManager {
     const task = new Task()
     task.setData(action, titleString, descriptionString, false)
     task.setFailed(errorMessageString)
-    SocketAuthority.emitter('task_started', task.toJSON())
+    this.emitTaskEvent('task_started', task)
     return task
   }
 }

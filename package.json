@@ -1,18 +1,20 @@
 {
   "name": "audiobookshelf",
-  "version": "2.38.0",
+  "version": "3.0.1",
   "buildNumber": 1,
+  "clientReactRelease": "v1.1.0",
   "description": "Self-hosted audiobook and podcast server",
   "main": "dist-server/index.js",
   "scripts": {
-    "build:server": "tsc -p tsconfig.server.json",
-    "dev": "nodemon --watch server --watch index.js --watch test --watch dev.js --ext js,ts --exec \"npm run build:server && node dist-server/index.js\" -- --dev",
+    "build:server": "npm run clean && tsc -p tsconfig.server.json",
+    "dev": "npm run clean && nodemon --watch server --watch index.js --watch test --watch dev.js --ext js,ts --exec \"tsc -p tsconfig.server.json && node dist-server/index.js\" -- --dev",
+    "clean": "node -e \"require('fs').rmSync('dist-server', { recursive: true, force: true })\"",
     "start": "node dist-server/index.js",
     "start-dev": "node dist-server/index.js --prod-with-dev-env",
-    "client": "cd client && npm ci && npm run generate",
-    "prod": "npm run client && npm ci && npm run build:server && npm run start",
-    "build-win": "npm run client && npm run build:server && pkg --config package.json -t node24-win-x64 -o ./dist/win/audiobookshelf -C GZip dist-server/index.js",
-    "build-win-no-compress": "npm run client && npm run build:server && pkg --config package.json -t node24-win-x64 -o ./dist/win/audiobookshelf dist-server/index.js",
+    "fetch-client": "node scripts/fetch-client-react-runtime.js --out client-react",
+    "prod": "npm ci && npm run build:server && npm run start",
+    "build-win": "node scripts/fetch-client-react-runtime.js --out dist/win/client-react && npm run build:server && pkg --config package.json -t node24-win-x64 -o ./dist/win/audiobookshelf -C GZip dist-server/index.js",
+    "build-win-no-compress": "node scripts/fetch-client-react-runtime.js --out dist/win/client-react && npm run build:server && pkg --config package.json -t node24-win-x64 -o ./dist/win/audiobookshelf dist-server/index.js",
     "build-linux": "build/linuxpackager",
     "docker": "docker buildx build --platform linux/amd64,linux/arm64 --push .  -t advplyr/audiobookshelf",
     "docker-amd64-local": "docker buildx build --platform linux/amd64 --load .  -t advplyr/audiobookshelf-amd64-local",
@@ -25,7 +27,6 @@
   "bin": "dist-server/index.js",
   "pkg": {
     "assets": [
-      "client/dist/**/*",
       "node_modules/sqlite3/lib/binding/**/*.node",
       "dist-server/server/migrations/*.js"
     ],
@@ -39,6 +40,9 @@
   },
   "author": "advplyr",
   "license": "GPL-3.0",
+  "engines": {
+    "node": ">=24"
+  },
   "dependencies": {
     "axios": "^0.27.2",
     "cookie-parser": "^1.4.6",

@@ -35,7 +35,8 @@ class ShareController {
   async getMediaItemShareBySlug(req, res) {
     const { slug } = req.params
     // Optional start time
-    let startTime = req.query.t && !isNaN(req.query.t) ? Math.max(0, parseInt(req.query.t)) : 0
+    const startTimeQuery = req.query.t
+    let startTime = typeof startTimeQuery === 'string' && startTimeQuery !== '' && !isNaN(startTimeQuery) ? Math.max(0, parseInt(startTimeQuery)) : 0
 
     const mediaItemShare = ShareManager.findBySlug(slug)
     if (!mediaItemShare) {
@@ -288,8 +289,8 @@ class ShareController {
     }
 
     const { slug } = req.params
-    const { currentTime } = req.body
-    if (currentTime === null || isNaN(currentTime) || currentTime < 0) {
+    const currentTime = req.body?.currentTime
+    if (currentTime === null || typeof currentTime === 'object' || isNaN(currentTime) || currentTime < 0) {
       return res.status(400).send('Invalid current time')
     }
 
