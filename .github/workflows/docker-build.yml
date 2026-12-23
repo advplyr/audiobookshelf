@@ -24,7 +24,7 @@ on:
 
 jobs:
   build:
-    if: ${{ !contains(github.event.head_commit.message, 'skip ci') && github.repository == 'advplyr/audiobookshelf' }}
+    if: ${{ !contains(github.event.head_commit.message, 'skip ci') && !github.event.repository.fork }}
     runs-on: ubuntu-24.04
 
     steps:
@@ -35,7 +35,8 @@ jobs:
         id: meta
         uses: docker/metadata-action@v5
         with:
-          images: advplyr/audiobookshelf,ghcr.io/${{ github.repository_owner }}/audiobookshelf
+          # Hardcoded so the images users pull don't change if the repo moves to another owner.
+          images: advplyr/audiobookshelf,ghcr.io/advplyr/audiobookshelf
           tags: |
             type=edge,branch=master
             type=semver,pattern={{version}}
@@ -64,7 +65,7 @@ jobs:
         uses: docker/login-action@v3
         with:
           registry: ghcr.io
-          username: ${{ github.repository_owner }}
+          username: advplyr
           password: ${{ secrets.GHCR_PASSWORD }}
 
       - name: Build image
