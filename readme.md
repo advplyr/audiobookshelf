@@ -77,6 +77,8 @@ See [library docs](https://audiobookshelf.org/docs/category/libraries) for suppo
 
 See [install docs](https://audiobookshelf.org/docs/category/installation)
 
+Docker image: [`ghcr.io/advplyr/audiobookshelf`](https://github.com/users/advplyr/packages/container/package/audiobookshelf)
+
 <br />
 
 # Reverse Proxy Set Up
