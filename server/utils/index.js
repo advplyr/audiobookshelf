@@ -55,12 +55,19 @@ module.exports.isNullOrNaN = (num) => {
 }
 
 /**
- * @param {number|null|undefined} value
+ * Parse and clamp a positive integer from a query or numeric value
+ *
+ * @param {unknown} value
  * @param {number} max
  * @returns {number|null}
  */
 module.exports.clampPositiveInt = (value, max) => {
-  if (value == null || !Number.isFinite(value) || value <= 0) return null
+  if (typeof value === 'string') {
+    value = parseInt(value, 10)
+  } else if (typeof value !== 'number') {
+    return null
+  }
+  if (!Number.isFinite(value) || value <= 0) return null
   return Math.min(Math.floor(value), max)
 }
 

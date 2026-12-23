@@ -435,8 +435,8 @@ class AuthorController {
 
     const options = {
       format: format || (reqSupportsWebp(req) ? 'webp' : 'jpeg'),
-      height: clampPositiveInt(height ? parseInt(height) : null, 4096),
-      width: clampPositiveInt(width ? parseInt(width) : null, 4096)
+      height: clampPositiveInt(height, 4096),
+      width: clampPositiveInt(width, 4096)
     }
     return CacheManager.handleAuthorCache(res, authorId, options)
   }
