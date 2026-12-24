@@ -1,6 +1,6 @@
 <br />
 <div align="center">
-   <img alt="Audiobookshelf Banner" src="https://github.com/advplyr/audiobookshelf/raw/master/images/banner.svg" width="600">
+   <img alt="Audiobookshelf Banner" src="https://github.com/audiobookshelf/audiobookshelf/raw/master/images/banner.svg" width="600">
 
   <p align="center">
     <br />
@@ -39,7 +39,7 @@ Audiobookshelf is a self-hosted audiobook and podcast server.
   - Send ebook to device (i.e. Kindle)
 - Open RSS feeds for podcasts and audiobooks
 
-Is there a feature you are looking for? [Suggest it](https://github.com/advplyr/audiobookshelf/issues/new/choose)
+Is there a feature you are looking for? [Suggest it](https://github.com/audiobookshelf/audiobookshelf/issues/new/choose)
 
 Join us on [Discord](https://discord.gg/HQgCbd6E75)
 
@@ -61,7 +61,7 @@ Using Test Flight: https://testflight.apple.com/join/wiic7QIW **_(beta is full)_
 
 <br />
 
-<img alt="Library Screenshot" src="https://github.com/advplyr/audiobookshelf/raw/master/images/DemoLibrary.png" />
+<img alt="Library Screenshot" src="https://github.com/audiobookshelf/audiobookshelf/raw/master/images/DemoLibrary.png" />
 
 <br />
 
@@ -85,7 +85,7 @@ Docker image: [`ghcr.io/advplyr/audiobookshelf`](https://github.com/users/advply
 
 #### Important! Audiobookshelf requires a websocket connection.
 
-#### Note: Using a subfolder is supported with no additional changes but the path must be `/audiobookshelf` (this is not changeable). See [discussion](https://github.com/advplyr/audiobookshelf/discussions/3535)
+#### Note: Using a subfolder is supported with no additional changes but the path must be `/audiobookshelf` (this is not changeable). See [discussion](https://github.com/audiobookshelf/audiobookshelf/discussions/3535)
 
 See [reverse proxy docs](https://audiobookshelf.org/docs/category/reverse-proxy)
 
