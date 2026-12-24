@@ -13,5 +13,5 @@ jobs:
         uses: peter-evans/repository-dispatch@v3
         with:
           token: ${{ secrets.ABS_WINDOWS_PAT }}
-          repository: mikiher/audiobookshelf-windows
+          repository: audiobookshelf/audiobookshelf-windows
           event-type: build-windows
