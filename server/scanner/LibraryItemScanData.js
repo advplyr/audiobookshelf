@@ -35,6 +35,8 @@ class LibraryItemScanData {
     this.mediaMetadata = data.mediaMetadata
     /** @type {import('../objects/files/LibraryFile')[]} */
     this.libraryFiles = data.libraryFiles
+    /** @type {boolean} a mediaFolderStructure.json above this item changed since the last scan */
+    this.folderStructureChanged = false
 
     // Set after check
     /** @type {boolean} */

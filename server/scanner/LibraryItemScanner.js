@@ -3,6 +3,7 @@ const { LogLevel, ScanResult } = require('../utils/constants')
 
 const fileUtils = require('../utils/fileUtils')
 const scanUtils = require('../utils/scandir')
+const mediaFolderStructure = require('../utils/mediaFolderStructure')
 const libraryFilters = require('../utils/queries/libraryFilters')
 const Logger = require('../Logger')
 const Database = require('../Database')
@@ -123,8 +124,32 @@ class LibraryItemScanner {
         }
       }
     } else {
+      const log = (level, message) => (level === 'error' ? Logger.error(message) : level === 'warn' ? Logger.warn(message) : Logger.info(message))
       fileItems = await fileUtils.recurseFiles(libraryItemPath)
-      libraryItemData = scanUtils.getDataFromMediaDir(library.mediaType, libraryFolderPath, libraryItemDir)
+
+      let groupingResolver = null
+      if (library.mediaType === 'book') {
+        // recurseFiles listed paths relative to the item folder, but grouping and config lookups work on paths relative
+        // to the library folder. "deep" is adjusted too, otherwise the item's own files would look like files in the
+        // library root
+        const libraryRelFileItems = fileItems.map((item) => ({
+          ...item,
+          reldirpath: Path.posix.join(libraryItemDir, item.reldirpath || ''),
+          deep: (item.deep || 0) + libraryItemDir.split('/').length
+        }))
+        groupingResolver = await mediaFolderStructure.createGroupingResolver(libraryFolderPath, [...new Set(libraryRelFileItems.map((i) => i.reldirpath))], { log })
+
+        if (groupingResolver.hasGroupingConfig) {
+          // Only the files that belong to this item, e.g. with "subfolders": "split" the books in subfolders are separate items.
+          // If grouping has no entry for this folder (e.g. "split" + "looseFiles": "ignore"), it is no longer an item
+          // and no files are kept on purpose
+          const grouping = scanUtils.groupFileItemsIntoLibraryItemDirs(library.mediaType, libraryRelFileItems, !!library.settings?.audiobooksOnly, false, groupingResolver)
+          const itemFiles = new Set(Array.isArray(grouping[libraryItemDir]) ? grouping[libraryItemDir] : [])
+          fileItems = fileItems.filter((item) => itemFiles.has(item.path))
+        }
+      }
+
+      libraryItemData = await scanUtils.getDataFromMediaDir(library.mediaType, libraryFolderPath, libraryItemDir, { log, groupingResolver })
     }
 
     const libraryFiles = []
