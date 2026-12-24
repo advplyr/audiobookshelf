@@ -3160,7 +3160,7 @@
         "properties": {
           "name": {
             "type": "string",
-            "description": "The name of the notification event. The names and allowable values are defined at https://github.com/advplyr/audiobookshelf/blob/master/server/utils/notifications.js"
+            "description": "The name of the notification event. The names and allowable values are defined at https://github.com/audiobookshelf/audiobookshelf/blob/master/server/utils/notifications.js"
           },
           "requiresLibrary": {
             "type": "boolean",
