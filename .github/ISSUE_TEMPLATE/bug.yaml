@@ -11,7 +11,23 @@ body:
       value: 'Please first search for your issue and check the [docs](https://audiobookshelf.org/docs).'
   - type: markdown
     attributes:
-      value: 'Report issues with the mobile app [here](https://github.com/advplyr/audiobookshelf-app/issues/new/choose).'
+      value: >-
+        ## Confirm this issue belongs in this repository
+        
+        Web client/frontend bugs belong in [audiobookshelf-client-react](https://github.com/audiobookshelf/audiobookshelf-client-react/issues/new/choose).
+        
+        Windows-specific app bugs belong in [audiobookshelf-windows](https://github.com/audiobookshelf/audiobookshelf-windows/issues/new/choose).
+        
+        Mobile app bugs belong in [audiobookshelf-app](https://github.com/advplyr/audiobookshelf-app/issues/new/choose).
+
+
+  - type: checkboxes
+    id: issue-routing
+    attributes:
+      label: Issue location
+      options:
+        - label: I confirm this issue is for the Audiobookshelf server, not the web client/frontend or Windows app.
+          required: true
   - type: markdown
     attributes:
       value: 'Join the [discord server](https://discord.gg/HQgCbd6E75) for questions or if you are not sure about a bug.'
@@ -88,7 +104,7 @@ body:
     attributes:
       label: Logs
       description: Please include any relevant logs here. This field is automatically formatted into code, so you do not need to include any backticks.
-      placeholder: Paste logs here
+      placeholder: Paste server or browser logs here
       render: shell
   - type: textarea
     id: additional-notes
