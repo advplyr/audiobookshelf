@@ -40,19 +40,19 @@ describe('fileUtils', () => {
   })
 
   describe('recurseFiles', () => {
-    let readdirStub, realpathStub, statStub
+    let readdirStub, realpathStub, statStub, mockDirContents, mockStats, mockSymlinks
 
     beforeEach(() => {
       global.isWin = process.platform === 'win32'
 
       // Mock file structure with normalized paths
-      const mockDirContents = new Map([
+      mockDirContents = new Map([
         ['/test', ['file1.mp3', 'subfolder', 'ignoreme', 'ignoremenot.mp3', 'temp.mp3.tmp']],
         ['/test/subfolder', ['file2.m4b']],
         ['/test/ignoreme', ['.ignore', 'ignored.mp3']]
       ])
 
-      const mockStats = new Map([
+      mockStats = new Map([
         ['/test/file1.mp3', { isDirectory: () => false, size: 1024, mtimeMs: Date.now(), ino: '1' }],
         ['/test/subfolder', { isDirectory: () => true, size: 0, mtimeMs: Date.now(), ino: '2' }],
         ['/test/subfolder/file2.m4b', { isDirectory: () => false, size: 1024, mtimeMs: Date.now(), ino: '3' }],
@@ -63,12 +63,20 @@ describe('fileUtils', () => {
         ['/test/temp.mp3.tmp', { isDirectory: () => false, size: 1024, mtimeMs: Date.now(), ino: '8' }]
       ])
 
+      mockSymlinks = new Map()
+
       // Stub fs.readdir
       readdirStub = sinon.stub(fs, 'readdir')
-      readdirStub.callsFake((path, callback) => {
+      readdirStub.callsFake((path, options, callback) => {
+        if (!options?.withFileTypes) return callback(new Error('readdir called without withFileTypes'))
         const contents = mockDirContents.get(path)
         if (contents) {
-          callback(null, contents)
+          const dirents = contents.map((name) => {
+            const fullPath = `${path}/${name}`
+            const isLink = mockSymlinks.has(fullPath)
+            return { name, isDirectory: () => !isLink && !!mockStats.get(fullPath)?.isDirectory(), isSymbolicLink: () => isLink }
+          })
+          callback(null, dirents)
         } else {
           callback(new Error(`ENOENT: no such file or directory, scandir '${path}'`))
         }
@@ -78,13 +86,15 @@ describe('fileUtils', () => {
       realpathStub = sinon.stub(fs, 'realpath')
       realpathStub.callsFake((path, callback) => {
         // Return normalized path
-        callback(null, fileUtils.filePathToPOSIX(path).replace(/\/$/, ''))
+        const normalizedPath = fileUtils.filePathToPOSIX(path).replace(/\/$/, '')
+        callback(null, mockSymlinks.get(normalizedPath) || normalizedPath)
       })
 
       // Stub fs.stat
       statStub = sinon.stub(fs, 'stat')
       statStub.callsFake((path, callback) => {
-        const normalizedPath = fileUtils.filePathToPOSIX(path).replace(/\/$/, '')
+        let normalizedPath = fileUtils.filePathToPOSIX(path).replace(/\/$/, '')
+        normalizedPath = mockSymlinks.get(normalizedPath) || normalizedPath
         const stats = mockStats.get(normalizedPath)
         if (stats) {
           callback(null, stats)
@@ -95,6 +105,7 @@ describe('fileUtils', () => {
 
       // Stub Logger
       sinon.stub(Logger, 'debug')
+      sinon.stub(Logger, 'error')
     })
 
     afterEach(() => {
@@ -132,6 +143,65 @@ describe('fileUtils', () => {
         extension: '.m4b',
         deep: 1
       })
+    })
+
+    it('reads every directory once and stats every other entry once', async () => {
+      await fileUtils.recurseFiles('/test')
+      expect(readdirStub.callCount).to.equal(3)
+      expect(statStub.callCount).to.equal(6)
+      expect(realpathStub.callCount).to.equal(1)
+    })
+
+    it('drops a listed file that cannot be statted and logs it', async () => {
+      mockDirContents.get('/test').push('locked.mp3')
+
+      const files = await fileUtils.recurseFiles('/test')
+      expect(files.map((f) => f.name)).to.not.include('locked.mp3')
+      expect(Logger.error.calledOnce).to.be.true
+    })
+
+    it('lists subdirectories in reverse readdir order within the same depth', async () => {
+      mockDirContents.set('/test', ['a', 'b'])
+      mockDirContents.set('/test/a', ['a.mp3'])
+      mockDirContents.set('/test/b', ['b.mp3'])
+      mockStats.set('/test/a', { isDirectory: () => true })
+      mockStats.set('/test/b', { isDirectory: () => true })
+      mockStats.set('/test/a/a.mp3', { isDirectory: () => false })
+      mockStats.set('/test/b/b.mp3', { isDirectory: () => false })
+
+      const files = await fileUtils.recurseFiles('/test')
+      expect(files.map((f) => f.path)).to.deep.equal(['b/b.mp3', 'a/a.mp3'])
+    })
+
+    it('follows a symlink to a directory and lists it under its real path', async () => {
+      mockDirContents.get('/test').push('linked')
+      mockSymlinks.set('/test/linked', '/test/subfolder')
+
+      const files = await fileUtils.recurseFiles('/test')
+      expect(files.map((f) => f.fullpath)).to.include('/test/subfolder/file2.m4b')
+      expect(files.filter((f) => f.name === 'file2.m4b')).to.have.lengthOf(2)
+    })
+
+    it('drops a broken symlink and logs it', async () => {
+      mockDirContents.get('/test').push('broken.mp3')
+      mockSymlinks.set('/test/broken.mp3', '/nowhere/broken.mp3')
+
+      const files = await fileUtils.recurseFiles('/test')
+      expect(files.map((f) => f.name)).to.not.include('broken.mp3')
+      expect(Logger.error.calledOnce).to.be.true
+    })
+
+    it('skips a subdirectory that cannot be read', async () => {
+      mockDirContents.delete('/test/subfolder')
+
+      const files = await fileUtils.recurseFiles('/test')
+      expect(files.map((f) => f.name)).to.deep.equal(['file1.mp3', 'ignoremenot.mp3'])
+    })
+
+    it('returns an empty list when the root cannot be read', async () => {
+      const files = await fileUtils.recurseFiles('/missing')
+      expect(files).to.deep.equal([])
+      expect(Logger.error.calledOnce).to.be.true
     })
   })
 
