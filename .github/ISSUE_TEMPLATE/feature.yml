@@ -5,21 +5,29 @@ labels: ['enhancement']
 body:
   - type: markdown
     attributes:
-      value: '#### *Mobile app features should be [requested here](https://github.com/advplyr/audiobookshelf-app/issues/new/choose)*.'
+      value: >-
+        ## Confirm this issue belongs in this repository
+        
+        Web client/frontend features belong in [audiobookshelf-client-react](https://github.com/audiobookshelf/audiobookshelf-client-react/issues/new/choose).
+        
+        Windows-specific app features belong in [audiobookshelf-windows](https://github.com/audiobookshelf/audiobookshelf-windows/issues/new/choose).
+        
+        Mobile app features belong in [audiobookshelf-app](https://github.com/advplyr/audiobookshelf-app/issues/new/choose).
+
+
   - type: markdown
     attributes:
       value: '## Web/Server Feature Request Description'
   - type: markdown
     attributes:
       value: 'Please first search in both issues & discussions for your enhancement.'
-  - type: dropdown
-    id: enhancment-type
+  - type: checkboxes
+    id: issue-routing
     attributes:
-      label: Type of Enhancement
+      label: Issue location
       options:
-        - Server Backend
-        - Web Interface/Frontend
-        - Documentation
+        - label: I confirm this feature request is for the Audiobookshelf server, not the web client/frontend or Windows app.
+          required: true
   - type: textarea
     id: describe
     attributes:
