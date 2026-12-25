@@ -467,16 +467,17 @@ class User extends Model {
   }
 
   /**
-   * Check if user exists with username
+   * Check if user exists with username case insensitive
    * @param {string} username
+   * @param {string} [ignoreUserId] user being renamed
    * @returns {boolean}
    */
-  static async checkUserExistsWithUsername(username) {
-    const count = await this.count({
-      where: {
-        username
-      }
-    })
+  static async checkUserExistsWithUsername(username, ignoreUserId = null) {
+    // Login ignores letter case, so names that differ only in case belong to the same login
+    const where = [sequelize.where(sequelize.fn('lower', sequelize.col('username')), username.toLowerCase())]
+    if (ignoreUserId) where.push({ id: { [sequelize.Op.ne]: ignoreUserId } })
+
+    const count = await this.count({ where })
     return count > 0
   }
 
