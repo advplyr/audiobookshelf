@@ -41,6 +41,8 @@ const ApiCacheManager = require('./managers/ApiCacheManager')
 const BinaryManager = require('./managers/BinaryManager')
 const ShareManager = require('./managers/ShareManager')
 const LibraryScanner = require('./scanner/LibraryScanner')
+const LibraryItemScanner = require('./scanner/LibraryItemScanner')
+const Scanner = require('./scanner/Scanner')
 
 //Import the main Passport and Express-Session library
 const passport = require('passport')
@@ -186,6 +188,8 @@ class Server {
 
     // Routers
     this.apiRouter = new ApiRouter(this)
+    // Quick Match uses the router's author and series cleanup methods.
+    LibraryItemScanner.quickMatch = Scanner.quickMatchLibraryItem.bind(Scanner, this.apiRouter)
     this.hlsRouter = new HlsRouter(this.auth, this.playbackSessionManager)
     this.publicRouter = new PublicRouter(this.playbackSessionManager)
 

@@ -20,6 +20,7 @@ const TaskManager = require('../managers/TaskManager')
  * @property {string} [author]
  * @property {string} [isbn] - This override is currently unused in Abs clients
  * @property {string} [asin] - This override is currently unused in Abs clients
+ * @property {boolean} [newItem] The scanner will emit the added item after matching.
  * @property {boolean} [overrideCover]
  * @property {boolean} [overrideDetails]
  */
@@ -126,7 +127,7 @@ class Scanner {
 
       await libraryItem.saveMetadataFile()
 
-      SocketAuthority.libraryItemEmitter('item_updated', libraryItem)
+      if (!options.newItem) SocketAuthority.libraryItemEmitter('item_updated', libraryItem)
     }
 
     return {

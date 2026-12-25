@@ -17,7 +17,10 @@ const LibraryFile = require('../objects/files/LibraryFile')
 const SocketAuthority = require('../SocketAuthority')
 
 class LibraryItemScanner {
-  constructor() {}
+  constructor() {
+    /** @type {Function} Bound by Server to avoid a circular dependency on Scanner. */
+    this.quickMatch = null
+  }
 
   /**
    * Scan single library item
@@ -179,14 +182,18 @@ class LibraryItemScanner {
   /**
    *
    * @param {LibraryItemScanData} libraryItemData
-   * @param {import('../models/Library').LibrarySettingsObject} librarySettings
-   * @param {LibraryScan} libraryScan
+   * @param {import('../models/Library')} library
+   * @param {LibraryScan|ScanLogger} libraryScan
    * @returns {Promise<LibraryItem>}
    */
-  async scanNewLibraryItem(libraryItemData, librarySettings, libraryScan) {
+  async scanNewLibraryItem(libraryItemData, library, libraryScan) {
+    const librarySettings = library.settings
     let newLibraryItem = null
     if (libraryItemData.mediaType === 'book') {
       newLibraryItem = await BookScanner.scanNewBookLibraryItem(libraryItemData, librarySettings, libraryScan)
+      if (newLibraryItem && librarySettings?.autoMatchNewBooks === true) {
+        await this.autoMatchNewBook(newLibraryItem, library, libraryScan)
+      }
     } else {
       newLibraryItem = await PodcastScanner.scanNewPodcastLibraryItem(libraryItemData, librarySettings, libraryScan)
     }
@@ -194,6 +201,19 @@ class LibraryItemScanner {
       libraryScan.addLog(LogLevel.INFO, `Created new library item "${newLibraryItem.relPath}" with id "${newLibraryItem.id}"`)
     }
     return newLibraryItem
+  }
+
+  async autoMatchNewBook(item, library, scan) {
+    if (library.settings.skipMatchingMediaWithAsin && item.media.asin) return
+    if (library.settings.skipMatchingMediaWithIsbn && item.media.isbn) return
+
+    try {
+      const result = await this.quickMatch(item, { provider: library.provider, newItem: true })
+      if (result.warning) scan.addLog(LogLevel.WARN, `Auto match "${item.relPath}": ${result.warning}`)
+    } catch (error) {
+      // The book is already saved. A provider failure must not interrupt the scan.
+      scan.addLog(LogLevel.WARN, `Auto match failed for "${item.relPath}": ${error.message}`)
+    }
   }
 
   /**
@@ -216,7 +236,7 @@ class LibraryItemScanner {
     scanLogger.verbose = true
     scanLogger.setData('libraryItem', libraryItemScanData.relPath)
 
-    const newLibraryItem = await this.scanNewLibraryItem(libraryItemScanData, library.settings, scanLogger)
+    const newLibraryItem = await this.scanNewLibraryItem(libraryItemScanData, library, scanLogger)
     // Watcher path does not go through full-library scan cleanup — emit author book count updates here
     await BookScanner.emitAuthorsNumBooksUpdated(library.id, scanLogger)
     return newLibraryItem

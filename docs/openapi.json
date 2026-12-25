@@ -2821,6 +2821,11 @@
             "type": "boolean",
             "example": false
           },
+          "autoMatchNewBooks": {
+            "description": "Run Quick Match with the library provider when a new book is added. Honors the ASIN and ISBN skip settings.",
+            "type": "boolean",
+            "default": false
+          },
           "skipMatchingMediaWithAsin": {
             "description": "Whether to skip matching books that already have an ASIN.",
             "type": "boolean",

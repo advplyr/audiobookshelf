@@ -264,7 +264,7 @@ class LibraryScanner {
       let newLibraryItems = []
       for (const libraryItemData of libraryItemDataFound) {
         libraryScan.failureItem = scanItemFailureLabel(libraryItemData.mediaMetadata?.title, libraryItemData.path)
-        const newLibraryItem = await LibraryItemScanner.scanNewLibraryItem(libraryItemData, libraryScan.library.settings, libraryScan)
+        const newLibraryItem = await LibraryItemScanner.scanNewLibraryItem(libraryItemData, libraryScan.library, libraryScan)
         if (newLibraryItem) {
           newLibraryItems.push(newLibraryItem)
 

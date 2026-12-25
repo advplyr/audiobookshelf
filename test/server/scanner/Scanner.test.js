@@ -51,6 +51,19 @@ describe('Scanner.quickMatchBookBuildUpdatePayload', () => {
     await Database.sequelize.sync({ force: true })
   })
 
+  it('persists auto-matched details without emitting an update before the item is added', async () => {
+    const BookFinder = require('../../../server/finders/BookFinder')
+    const SocketAuthority = require('../../../server/SocketAuthority')
+    sinon.stub(BookFinder, 'search').resolves([{ description: 'Matched book' }])
+    const emit = sinon.stub(SocketAuthority, 'libraryItemEmitter')
+    sinon.stub(libraryItem, 'saveMetadataFile').resolves()
+    sinon.stub(libraryItem, 'toOldJSONExpanded').returns({})
+    const result = await Scanner.quickMatchLibraryItem(apiRouterCtx, libraryItem, { newItem: true, overrideDetails: false })
+    expect(result.updated).to.equal(true)
+    expect((await Database.bookModel.findByPk(book.id)).description).to.equal('Matched book')
+    sinon.assert.notCalled(emit)
+  })
+
   it('does not throw when bookSeries link already exists from a concurrent quick match', async () => {
     const series = await Database.seriesModel.create({ name: 'Crescent City', libraryId: library.id })
     await Database.bookSeriesModel.create({ bookId: book.id, seriesId: series.id, sequence: '3' })
