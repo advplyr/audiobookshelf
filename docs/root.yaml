@@ -29,6 +29,8 @@ paths:
     $ref: './controllers/EmailController.yaml#/paths/~1api~1emails~1ereader-devices'
   /api/emails/send-ebook-to-device:
     $ref: './controllers/EmailController.yaml#/paths/~1api~1emails~1send-ebook-to-device'
+  /api/items/{id}/episodes/{episodeId}/cover:
+    $ref: './controllers/PodcastController.yaml#/paths/~1api~1items~1{id}~1episodes~1{episodeId}~1cover'
   /api/libraries:
     $ref: './controllers/LibraryController.yaml#/paths/~1api~1libraries'
   /api/libraries/{id}:

@@ -1,6 +1,7 @@
 const date = require('../libs/dateAndTime')
 const uuidv4 = require('uuid').v4
 const serverVersion = require('../../package.json').version
+const { getEpisodeImageUrl } = require('../utils/episodeArtwork')
 const DeviceInfo = require('./DeviceInfo')
 
 class PlaybackSession {
@@ -11,6 +12,7 @@ class PlaybackSession {
     this.libraryItemId = null
     this.bookId = null
     this.episodeId = null
+    this.episodeImageUrl = null
 
     this.mediaType = null
     this.mediaMetadata = null
@@ -57,6 +59,7 @@ class PlaybackSession {
       libraryItemId: this.libraryItemId,
       bookId: this.bookId,
       episodeId: this.episodeId,
+      ...(this.episodeId && { episodeImageUrl: this.episodeImageUrl }),
       mediaType: this.mediaType,
       mediaMetadata: structuredClone(this.mediaMetadata),
       chapters: (this.chapters || []).map((c) => ({ ...c })),
@@ -91,6 +94,7 @@ class PlaybackSession {
       libraryItemId: this.libraryItemId,
       bookId: this.bookId,
       episodeId: this.episodeId,
+      ...(this.episodeId && { episodeImageUrl: this.episodeImageUrl }),
       mediaType: this.mediaType,
       mediaMetadata: structuredClone(this.mediaMetadata),
       chapters: (this.chapters || []).map((c) => ({ ...c })),
@@ -122,6 +126,7 @@ class PlaybackSession {
     this.libraryItemId = session.libraryItemId
     this.bookId = session.bookId || null
     this.episodeId = session.episodeId
+    this.episodeImageUrl = session.episodeImageUrl || null
     this.mediaType = session.mediaType
     this.duration = session.duration
     this.playMethod = session.playMethod
@@ -213,6 +218,7 @@ class PlaybackSession {
     this.libraryItemId = libraryItem.id
     this.bookId = episodeId ? null : libraryItem.media.id
     this.episodeId = episodeId
+    this.episodeImageUrl = episodeId ? getEpisodeImageUrl(libraryItem.id, libraryItem.media.podcastEpisodes?.find((episode) => episode.id === episodeId)) : null
     this.mediaType = libraryItem.mediaType
     this.mediaMetadata = libraryItem.media.oldMetadataToJSON()
     this.chapters = libraryItem.media.getChapters(episodeId)

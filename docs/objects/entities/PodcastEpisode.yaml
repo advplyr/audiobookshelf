@@ -40,6 +40,11 @@ components:
           type: string
           description: The description of the episode.
           nullable: true
+        episodeImageUrl:
+          type: string
+          nullable: true
+          readOnly: true
+          description: Authenticated server path for episode artwork. Use the show cover when absent.
         enclosure:
           type: object
           description: The enclosure object containing additional episode data.

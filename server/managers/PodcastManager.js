@@ -414,6 +414,9 @@ class PodcastManager {
       return null
     }
 
+    // Refresh artwork even for older downloads that are outside the new-episode window.
+    await this.syncEpisodeArtwork(podcastLibraryItem.media.podcastEpisodes, feed.episodes)
+
     // Filter new and not already has
     let newEpisodes = feed.episodes.filter((ep) => ep.publishedAt > dateToCheckForEpisodesAfter && !podcastLibraryItem.media.checkHasEpisodeByFeedEpisode(ep))
 
@@ -422,6 +425,39 @@ class PodcastManager {
     }
 
     return newEpisodes
+  }
+
+  /**
+   * @param {import('../models/PodcastEpisode')[]} episodes
+   * @param {import('../utils/podcastUtils').RssPodcastEpisode[]} feedEpisodes
+   */
+  async syncEpisodeArtwork(episodes, feedEpisodes) {
+    if (!episodes?.length) return
+
+    const byGuid = new Map()
+    const byEnclosure = new Map()
+    for (const entry of feedEpisodes) {
+      if (entry.guid) byGuid.set(entry.guid, entry)
+      if (entry.enclosure?.url) byEnclosure.set(entry.enclosure.url, entry)
+    }
+
+    const updates = []
+    for (const episode of episodes) {
+      const entry = byGuid.get(episode.extraData?.guid) || byEnclosure.get(episode.enclosureURL)
+      if (!entry || (episode.extraData?.imageUrl || null) === entry.imageUrl) continue
+
+      const extraData = { ...episode.extraData }
+      if (entry.imageUrl) extraData.imageUrl = entry.imageUrl
+      else delete extraData.imageUrl
+      updates.push({ episode, extraData })
+    }
+
+    if (!updates.length) return
+    await Database.sequelize.transaction(async (transaction) => {
+      for (const { episode, extraData } of updates) {
+        await episode.update({ extraData }, { transaction })
+      }
+    })
   }
 
   /**

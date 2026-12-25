@@ -3,6 +3,7 @@ const ssrfFilter = require('ssrf-req-filter')
 const Logger = require('../Logger')
 const { xmlToJSON, timestampToSeconds } = require('./index')
 const htmlSanitizer = require('../utils/htmlSanitizer')
+const { normalizeEpisodeImageUrl } = require('./episodeArtwork')
 const Fuse = require('../libs/fusejs')
 
 /**
@@ -30,6 +31,7 @@ const Fuse = require('../libs/fusejs')
  * @property {number} publishedAt - Unix timestamp
  * @property {{ url: string, type?: string, length?: string }} enclosure
  * @property {string} guid
+ * @property {string|null} imageUrl
  * @property {string} chaptersUrl
  * @property {string} chaptersType
  * @property {RssPodcastChapter[]} chapters
@@ -95,6 +97,21 @@ function extractImage(channel) {
     return itunesImage.href || null
   }
   return channel.image.url[0] || null
+}
+
+// Only inspect the item. The show cover is resolved separately at display time.
+function extractEpisodeImage(item) {
+  const candidates = [
+    ...(item['itunes:image'] || []).map((image) => image?.$?.href),
+    ...(item['media:thumbnail'] || []).map((image) => image?.$?.url),
+    ...(item['media:content'] || []).filter((entry) => entry?.$?.medium === 'image' || entry?.$?.type?.startsWith('image/')).map((image) => image.$.url),
+    ...(item.image || []).map((image) => image?.url?.[0] || image?.$?.href || image?.$?.url || image)
+  ]
+  for (const candidate of candidates) {
+    const url = normalizeEpisodeImageUrl(candidate)
+    if (url) return url
+  }
+  return null
 }
 
 function extractCategories(channel) {
@@ -164,7 +181,8 @@ function extractEpisodeData(item) {
   }
 
   const episode = {
-    enclosure: enclosure
+    enclosure: enclosure,
+    imageUrl: extractEpisodeImage(item)
   }
 
   episode.enclosure.url = episode.enclosure.url.trim()
@@ -284,6 +302,7 @@ function cleanEpisodeData(data) {
     publishedAt,
     enclosure: data.enclosure,
     guid: data.guid || null,
+    imageUrl: data.imageUrl,
     chaptersUrl: data.chaptersUrl || null,
     chaptersType: data.chaptersType || null,
     chapters: data.chapters || []

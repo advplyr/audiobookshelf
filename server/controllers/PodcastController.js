@@ -9,12 +9,14 @@ const cron = require('../libs/nodeCron')
 
 const { getPodcastFeed, findMatchingEpisodes } = require('../utils/podcastUtils')
 const { getFileTimestampsWithIno, filePathToPOSIX, isSameOrSubPath } = require('../utils/fileUtils')
-const { validateUrl } = require('../utils/index')
+const { validateUrl, isUUID } = require('../utils/index')
 const htmlSanitizer = require('../utils/htmlSanitizer')
 const zipHelpers = require('../utils/zipHelpers')
 const libraryItemsPodcastFilters = require('../utils/queries/libraryItemsPodcastFilters')
 
 const Scanner = require('../scanner/Scanner')
+const EpisodeArtwork = require('../managers/EpisodeArtwork')
+const CacheManager = require('../managers/CacheManager')
 const CoverManager = require('../managers/CoverManager')
 
 /**
@@ -652,6 +654,26 @@ class PodcastController {
     res.json({
       numEpisodesUpdated: episodesUpdated
     })
+  }
+
+  // Authenticate as a normal API route and authorize the episode before consulting the image cache.
+  async getEpisodeCover(req, res, next) {
+    const { id: libraryItemId, episodeId } = req.params
+    if (!isUUID(libraryItemId) || !isUUID(episodeId)) return res.sendStatus(400)
+    try {
+      const result = await resolveRequestedPodcastEpisodes([{ libraryItemId, episodeId }], req.user)
+      if (result.errorStatus) return sendErrorResult(res, result)
+      const episode = result.resolvedEpisodes[0]?.episode
+      if (!episode) return res.sendStatus(404)
+
+      const image = await EpisodeArtwork.get(episode.extraData?.imageUrl)
+      res.set('X-Content-Type-Options', 'nosniff')
+      res.set('Cache-Control', image ? 'private, max-age=3600' : 'private, max-age=60')
+      if (image) return res.type('image/jpeg').send(image)
+      return await CacheManager.handleCoverCache(res, libraryItemId, { format: 'jpeg', width: 800 })
+    } catch (error) {
+      return next(error)
+    }
   }
 
   /**

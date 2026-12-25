@@ -1,4 +1,5 @@
 const { DataTypes, Model } = require('sequelize')
+const { getEpisodeImageUrl, normalizeEpisodeImageUrl } = require('../utils/episodeArtwork')
 const libraryItemsPodcastFilters = require('../utils/queries/libraryItemsPodcastFilters')
 /**
  * @typedef ChapterObject
@@ -80,6 +81,9 @@ class PodcastEpisode extends Model {
     if (rssPodcastEpisode.guid) {
       podcastEpisode.extraData.guid = rssPodcastEpisode.guid
     }
+
+    const imageUrl = normalizeEpisodeImageUrl(rssPodcastEpisode.imageUrl)
+    if (imageUrl) podcastEpisode.extraData.imageUrl = imageUrl
 
     if (audioFile.chapters?.length) {
       podcastEpisode.chapters = audioFile.chapters.map((ch) => ({ ...ch }))
@@ -218,6 +222,7 @@ class PodcastEpisode extends Model {
       description: this.description,
       enclosure,
       guid: this.extraData?.guid || null,
+      episodeImageUrl: getEpisodeImageUrl(libraryItemId, this),
       pubDate: this.pubDate,
       chapters: structuredClone(this.chapters),
       audioFile: structuredClone(this.audioFile),

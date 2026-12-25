@@ -2191,6 +2191,69 @@
           }
         }
       }
+    },
+    "/api/items/{id}/episodes/{episodeId}/cover": {
+      "get": {
+        "summary": "Get the episode artwork or the podcast cover",
+        "operationId": "getPodcastEpisodeCover",
+        "tags": [
+          "Podcasts"
+        ],
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "description": "Podcast library item ID.",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "format": "uuid"
+            }
+          },
+          {
+            "name": "episodeId",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "format": "uuid"
+            }
+          },
+          {
+            "name": "ts",
+            "in": "query",
+            "description": "Optional cache version supplied by the server.",
+            "schema": {
+              "type": "integer"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Episode artwork or the show cover.",
+            "content": {
+              "image/jpeg": {
+                "schema": {
+                  "type": "string",
+                  "format": "binary"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "Invalid ID."
+          },
+          "401": {
+            "description": "Authentication required."
+          },
+          "403": {
+            "description": "Access denied."
+          },
+          "404": {
+            "description": "Unknown episode or no cover available."
+          }
+        }
+      }
     }
   },
   "components": {
@@ -3916,6 +3979,12 @@
           },
           "size": {
             "$ref": "#/components/schemas/size"
+          },
+          "episodeImageUrl": {
+            "type": "string",
+            "nullable": true,
+            "readOnly": true,
+            "description": "Authenticated server path for episode artwork. Use the show cover when absent."
           }
         }
       },

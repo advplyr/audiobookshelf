@@ -429,6 +429,9 @@ class Scanner {
       publishedAt: episodeToMatch.publishedAt
     }
     const updatePayload = {}
+    if (episodeToMatch.imageUrl && (!episode.extraData?.imageUrl || options.overrideDetails)) {
+      updatePayload.extraData = { ...episode.extraData, imageUrl: episodeToMatch.imageUrl }
+    }
     for (const key in matchDataTransformed) {
       if (matchDataTransformed[key]) {
         if (episode[key] !== matchDataTransformed[key] && (!episode[key] || options.overrideDetails)) {
