@@ -19,19 +19,19 @@ const ShareManager = require('../managers/ShareManager')
  * @typedef {Request & RequestUserObject} RequestWithUser
  */
 
+/**
+ * Share session id from cookie
+ *
+ * @param {Request} req
+ * @returns {string|null}
+ */
+function getShareSessionId(req) {
+  const shareSessionId = req.cookies?.share_session_id
+  return typeof shareSessionId === 'string' && shareSessionId !== '' ? shareSessionId : null
+}
+
 class ShareController {
   constructor() {}
-
-  /**
-   * Share session id from cookie
-   *
-   * @param {Request} req
-   * @returns {string|null}
-   */
-  getShareSessionId(req) {
-    const shareSessionId = req.cookies?.share_session_id
-    return typeof shareSessionId === 'string' && shareSessionId !== '' ? shareSessionId : null
-  }
 
   /**
    * Public route
@@ -59,7 +59,7 @@ class ShareController {
       return res.status(404).send('Media item share not found')
     }
 
-    const shareSessionIdCookie = this.getShareSessionId(req)
+    const shareSessionIdCookie = getShareSessionId(req)
     if (shareSessionIdCookie) {
       const playbackSession = ShareManager.findPlaybackSessionBySessionId(shareSessionIdCookie)
 
@@ -116,7 +116,7 @@ class ShareController {
         startTime = 0
       }
 
-      const shareSessionId = this.getShareSessionId(req) || uuid.v4()
+      const shareSessionId = getShareSessionId(req) || uuid.v4()
       const clientDeviceInfo = {
         clientName: 'Abs Web Share',
         deviceId: shareSessionId
@@ -154,7 +154,7 @@ class ShareController {
    * @param {Response} res
    */
   async getMediaItemShareCoverImage(req, res) {
-    const shareSessionId = this.getShareSessionId(req)
+    const shareSessionId = getShareSessionId(req)
     if (!shareSessionId) {
       return res.status(404).send('Share session not set')
     }
@@ -195,7 +195,7 @@ class ShareController {
    * @param {Response} res
    */
   async getMediaItemShareAudioTrack(req, res) {
-    const shareSessionId = this.getShareSessionId(req)
+    const shareSessionId = getShareSessionId(req)
     if (!shareSessionId) {
       return res.status(404).send('Share session not set')
     }
@@ -242,7 +242,7 @@ class ShareController {
    * @param {Response} res
    */
   async downloadMediaItemShare(req, res) {
-    const shareSessionId = this.getShareSessionId(req)
+    const shareSessionId = getShareSessionId(req)
     if (!shareSessionId) {
       return res.status(404).send('Share session not set')
     }
@@ -302,7 +302,7 @@ class ShareController {
    * @param {Response} res
    */
   async updateMediaItemShareProgress(req, res) {
-    const shareSessionId = this.getShareSessionId(req)
+    const shareSessionId = getShareSessionId(req)
     if (!shareSessionId) {
       return res.status(404).send('Share session not set')
     }
