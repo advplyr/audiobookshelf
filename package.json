@@ -5,6 +5,7 @@
   "clientReactRelease": "v1.1.0",
   "description": "Self-hosted audiobook and podcast server",
   "main": "dist-server/index.js",
+  "type": "commonjs",
   "scripts": {
     "build:server": "npm run clean && tsc -p tsconfig.server.json",
     "dev": "npm run clean && nodemon --watch server --watch index.js --watch test --watch dev.js --ext js,ts --exec \"tsc -p tsconfig.server.json && node dist-server/index.js\" -- --dev",
@@ -73,7 +74,7 @@
     "nodemon": "^2.0.20",
     "nyc": "^15.1.0",
     "sinon": "^17.0.1",
-    "typescript": "^5.7.3"
+    "typescript": "^7.0.2"
   },
   "allowScripts": {
     "sqlite3@5.1.7": true
