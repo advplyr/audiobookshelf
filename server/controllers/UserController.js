@@ -235,7 +235,7 @@ class UserController {
     let hasUpdates = false
     let shouldInvalidateJwtSessions = false
     if (updatePayload.username && updatePayload.username !== user.username) {
-      const usernameExists = await Database.userModel.checkUserExistsWithUsername(updatePayload.username)
+      const usernameExists = await Database.userModel.checkUserExistsWithUsername(updatePayload.username, user.id)
       if (usernameExists) {
         return res.status(400).send('Username already taken')
       }
