@@ -6,7 +6,7 @@ const naturalSort = createNewSortInstance({
   comparer: new Intl.Collator(undefined, { numeric: true, sensitivity: 'base' }).compare
 })
 
-const VALID_COLLAPSE_SUBSERIES_SORTS = new Set(['addedAt', 'size', 'birthtimeMs', 'mtimeMs', 'media.duration', 'media.metadata.publishedYear', 'media.metadata.authorName', 'media.metadata.authorNameLF', 'media.metadata.title', 'sequence', 'progress', 'progress.createdAt', 'progress.finishedAt', 'random'])
+const VALID_COLLAPSE_SUBSERIES_SORTS = new Set(['addedAt', 'size', 'birthtimeMs', 'mtimeMs', 'media.duration', 'media.metadata.publishedYear', 'media.metadata.authorName', 'media.metadata.authorNameLF', 'media.metadata.title', 'media.metadata.titleIgnorePrefix', 'sequence', 'progress', 'progress.createdAt', 'progress.finishedAt', 'random'])
 
 module.exports = {
   /**
@@ -184,7 +184,7 @@ module.exports = {
     } else {
       // If series are collapsed and not sorting by title or sequence,
       // sort all collapsed series to the end in alphabetical order
-      if (payload.sortBy !== 'media.metadata.title') {
+      if (payload.sortBy !== 'media.metadata.title' && payload.sortBy !== 'media.metadata.titleIgnorePrefix') {
         sortArray.push({
           asc: (li) => {
             if (li.collapsedSeries) {
@@ -197,7 +197,9 @@ module.exports = {
       }
       sortArray.push({
         [direction]: (li) => {
-          if (payload.sortBy === 'media.metadata.title') {
+          if (payload.sortBy === 'media.metadata.titleIgnorePrefix') {
+            return li.collapsedSeries?.nameIgnorePrefixSort || li.media.titleIgnorePrefix
+          } else if (payload.sortBy === 'media.metadata.title') {
             if (sortingIgnorePrefix) {
               return li.collapsedSeries?.nameIgnorePrefix || li.media.titleIgnorePrefix
             } else {
