@@ -163,6 +163,7 @@ class Server {
     }
     global.PodcastDownloadTimeout = toNumber(process.env.PODCAST_DOWNLOAD_TIMEOUT, 30000)
     global.MaxFailedEpisodeChecks = toNumber(process.env.MAX_FAILED_EPISODE_CHECKS, 24)
+    global.RequestTimeout = toNumber(process.env.REQUEST_TIMEOUT, 0) // ms, 0 = no limit
 
     if (!fs.pathExistsSync(global.ConfigPath)) {
       fs.mkdirSync(global.ConfigPath)
@@ -382,6 +383,9 @@ class Server {
     app.disable('x-powered-by')
 
     this.server = http.createServer(app)
+    // Node ends a request that takes longer than 5 minutes to arrive, which cuts off large uploads on slow connections.
+    // The headers still have to arrive within headersTimeout (1 minute).
+    this.server.requestTimeout = global.RequestTimeout
 
     // Skip body parsing for internal-api routes so Next.js receives the unread request stream
     router.use(/^(?!\/internal-api).*/, express.urlencoded({ extended: true, limit: '5mb' }), express.json({ limit: '10mb' }))
