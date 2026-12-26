@@ -236,18 +236,18 @@ describe('Binary', () => {
 
     it('should return the defaultPath if it exists and is a good binary', async () => {
       process.env[envVariable] = defaultPath
-      isGoodStub.withArgs(defaultPath).resolves(true)
+      isGoodStub.withArgs(defaultPath, true).resolves(true)
 
       const result = await binary.find(binary.mainInstallDir, binary.altInstallDir)
 
       expect(result).to.equal(defaultPath)
       expect(isGoodStub.calledOnce).to.be.true
-      expect(isGoodStub.calledWith(defaultPath)).to.be.true
+      expect(isGoodStub.calledWith(defaultPath, true)).to.be.true
     })
 
     it('should return the whichPath if it exists and is a good binary', async () => {
       delete process.env[envVariable]
-      isGoodStub.withArgs(undefined).resolves(false)
+      isGoodStub.withArgs(undefined, true).resolves(false)
       whichSyncStub.returns(whichPath)
       isGoodStub.withArgs(whichPath).resolves(true)
 
@@ -255,13 +255,13 @@ describe('Binary', () => {
 
       expect(result).to.equal(whichPath)
       expect(isGoodStub.calledTwice).to.be.true
-      expect(isGoodStub.calledWith(undefined)).to.be.true
+      expect(isGoodStub.calledWith(undefined, true)).to.be.true
       expect(isGoodStub.calledWith(whichPath)).to.be.true
     })
 
     it('should return the mainInstallPath if it exists and is a good binary', async () => {
       delete process.env[envVariable]
-      isGoodStub.withArgs(undefined).resolves(false)
+      isGoodStub.withArgs(undefined, true).resolves(false)
       whichSyncStub.returns(null)
       isGoodStub.withArgs(null).resolves(false)
       isGoodStub.withArgs(mainInstallPath).resolves(true)
@@ -270,14 +270,14 @@ describe('Binary', () => {
 
       expect(result).to.equal(mainInstallPath)
       expect(isGoodStub.callCount).to.be.equal(3)
-      expect(isGoodStub.calledWith(undefined)).to.be.true
+      expect(isGoodStub.calledWith(undefined, true)).to.be.true
       expect(isGoodStub.calledWith(null)).to.be.true
       expect(isGoodStub.calledWith(mainInstallPath)).to.be.true
     })
 
     it('should return the altInstallPath if it exists and is a good binary', async () => {
       delete process.env[envVariable]
-      isGoodStub.withArgs(undefined).resolves(false)
+      isGoodStub.withArgs(undefined, true).resolves(false)
       whichSyncStub.returns(null)
       isGoodStub.withArgs(null).resolves(false)
       isGoodStub.withArgs(mainInstallPath).resolves(false)
@@ -287,7 +287,7 @@ describe('Binary', () => {
 
       expect(result).to.equal(altInstallPath)
       expect(isGoodStub.callCount).to.be.equal(4)
-      expect(isGoodStub.calledWith(undefined)).to.be.true
+      expect(isGoodStub.calledWith(undefined, true)).to.be.true
       expect(isGoodStub.calledWith(null)).to.be.true
       expect(isGoodStub.calledWith(mainInstallPath)).to.be.true
       expect(isGoodStub.calledWith(altInstallPath)).to.be.true
@@ -295,7 +295,7 @@ describe('Binary', () => {
 
     it('should return null if no good binary is found', async () => {
       delete process.env[envVariable]
-      isGoodStub.withArgs(undefined).resolves(false)
+      isGoodStub.withArgs(undefined, true).resolves(false)
       whichSyncStub.returns(null)
       isGoodStub.withArgs(null).resolves(false)
       isGoodStub.withArgs(mainInstallPath).resolves(false)
@@ -305,7 +305,7 @@ describe('Binary', () => {
 
       expect(result).to.be.null
       expect(isGoodStub.callCount).to.be.equal(4)
-      expect(isGoodStub.calledWith(undefined)).to.be.true
+      expect(isGoodStub.calledWith(undefined, true)).to.be.true
       expect(isGoodStub.calledWith(null)).to.be.true
       expect(isGoodStub.calledWith(mainInstallPath)).to.be.true
       expect(isGoodStub.calledWith(altInstallPath)).to.be.true
@@ -409,6 +409,51 @@ describe('Binary', () => {
       expect(fsPathExistsStub.calledWith(binaryPath)).to.be.true
       expect(execStub.calledOnce).to.be.true
       expect(execStub.calledWith(execCommand)).to.be.true
+    })
+
+    it('should accept a system binary version inside the accepted range', async () => {
+      const rangedBinary = new Binary('ffmpeg', 'executable', 'FFMPEG_PATH', ['5.1'], ffbinaries, true, ['5.1', '9'])
+      const rangedExecStub = sinon.stub(rangedBinary, 'exec')
+      fsPathExistsStub.resolves(true)
+      rangedExecStub.resolves({ stdout: 'ffmpeg version 7.1.1 Copyright' })
+
+      const result = await rangedBinary.isGood(binaryPath)
+
+      expect(result).to.be.true
+      rangedExecStub.restore()
+    })
+
+    it('should reject a system binary version outside the accepted range', async () => {
+      const rangedBinary = new Binary('ffmpeg', 'executable', 'FFMPEG_PATH', ['5.1'], ffbinaries, true, ['5.1', '9'])
+      const rangedExecStub = sinon.stub(rangedBinary, 'exec')
+      fsPathExistsStub.resolves(true)
+      rangedExecStub.resolves({ stdout: 'ffmpeg version 9.0 Copyright' })
+
+      const result = await rangedBinary.isGood(binaryPath)
+
+      expect(result).to.be.false
+      rangedExecStub.restore()
+    })
+
+    it('should trust an explicitly configured binary outside the accepted range', async () => {
+      const rangedBinary = new Binary('ffmpeg', 'executable', 'FFMPEG_PATH', ['5.1'], ffbinaries, true, ['5.1', '9'])
+      const rangedExecStub = sinon.stub(rangedBinary, 'exec')
+      fsPathExistsStub.resolves(true)
+      rangedExecStub.resolves({ stdout: 'ffmpeg version 9.0 Copyright' })
+
+      const result = await rangedBinary.isGood(binaryPath, true)
+
+      expect(result).to.be.true
+      rangedExecStub.restore()
+    })
+
+    it('should reject an explicitly configured binary whose version cannot be determined', async () => {
+      fsPathExistsStub.resolves(true)
+      execStub.resolves({ stdout: 'Some output without version' })
+
+      const result = await binary.isGood(binaryPath, true)
+
+      expect(result).to.be.false
     })
 
     it('should check library version file', async () => {
