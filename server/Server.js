@@ -33,6 +33,7 @@ const AbMergeManager = require('./managers/AbMergeManager')
 const CacheManager = require('./managers/CacheManager')
 const BackupManager = require('./managers/BackupManager')
 const PlaybackSessionManager = require('./managers/PlaybackSessionManager')
+const AudibleSyncManager = require('./managers/AudibleSyncManager')
 const PodcastManager = require('./managers/PodcastManager')
 const AudioMetadataMangaer = require('./managers/AudioMetadataManager')
 const RssFeedManager = require('./managers/RssFeedManager')
@@ -178,6 +179,8 @@ class Server {
     this.backupManager = new BackupManager()
     this.abMergeManager = new AbMergeManager()
     this.playbackSessionManager = new PlaybackSessionManager()
+    this.audibleSyncManager = new AudibleSyncManager(this.playbackSessionManager)
+    this.playbackSessionManager.audibleSyncManager = this.audibleSyncManager
     this.podcastManager = new PodcastManager()
     this.audioMetadataManager = new AudioMetadataMangaer()
     this.cronManager = new CronManager(this.podcastManager, this.playbackSessionManager)
@@ -240,6 +243,11 @@ class Server {
 
     // Create or set JWT secret in token manager
     await this.auth.tokenManager.initTokenSecret()
+    try {
+      await this.audibleSyncManager.init(this.auth.tokenManager.TokenSecret)
+    } catch (error) {
+      Logger.error(`[Server] Audible sync disabled: ${error.message}`)
+    }
 
     await Logger.logManager.init()
 
@@ -594,6 +602,7 @@ class Server {
    */
   async stop() {
     Logger.info('=== Stopping Server ===')
+    this.audibleSyncManager?.stop()
     Watcher.close()
     Logger.info('[Server] Watcher Closed')
     await SocketAuthority.close()

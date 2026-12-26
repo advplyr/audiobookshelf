@@ -78,6 +78,13 @@ class PlaybackSessionManager {
    * @param {string} [episodeId]
    */
   async startSessionRequest(req, res, episodeId) {
+    if (!episodeId && this.audibleSyncManager) {
+      try {
+        await this.audibleSyncManager.pullForRequest(req.user, req.libraryItem)
+      } catch (error) {
+        Logger.info(`[PlaybackSessionManager] Audible pull failed open: ${error.message}`)
+      }
+    }
     const deviceInfo = await this.getDeviceInfo(req, req.body?.deviceInfo)
     Logger.debug(`[PlaybackSessionManager] startSessionRequest for device ${deviceInfo.deviceDescription}`)
     const { libraryItem, body: options } = req
@@ -285,6 +292,9 @@ class PlaybackSessionManager {
         deviceDescription: session.deviceDescription,
         data: userProgressForItem.getOldMediaProgress()
       })
+      if (this.audibleSyncManager && !session.episodeId) {
+        this.audibleSyncManager.pushItem(user.id, libraryItem.id, null, true)
+      }
     }
 
     return result
@@ -424,6 +434,9 @@ class PlaybackSessionManager {
       })
     }
     this.saveSession(session)
+    if (this.audibleSyncManager && !session.episodeId) {
+      this.audibleSyncManager.pushItem(user.id, session.libraryItemId, null, false)
+    }
 
     return true
   }
@@ -440,6 +453,9 @@ class PlaybackSessionManager {
       await this.syncSession(user, session, syncData)
     } else {
       await this.saveSession(session)
+    }
+    if (this.audibleSyncManager && !session.episodeId) {
+      this.audibleSyncManager.pushItem(user.id, session.libraryItemId, null, true)
     }
     Logger.debug(`[PlaybackSessionManager] closeSession "${session.id}"`)
     SocketAuthority.adminEmitter('user_stream_update', user.toJSONForPublic(this.sessions))

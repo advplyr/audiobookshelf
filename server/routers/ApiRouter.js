@@ -36,6 +36,7 @@ const MiscController = require('../controllers/MiscController')
 const ShareController = require('../controllers/ShareController')
 const StatsController = require('../controllers/StatsController')
 const ApiKeyController = require('../controllers/ApiKeyController')
+const AudibleController = require('../controllers/AudibleController')
 
 class ApiRouter {
   constructor(Server) {
@@ -56,6 +57,8 @@ class ApiRouter {
     /** @type {import('../managers/EmailManager')} */
     this.emailManager = Server.emailManager
     this.apiCacheManager = Server.apiCacheManager
+    /** @type {import('../managers/AudibleSyncManager')} */
+    this.audibleSyncManager = Server.audibleSyncManager
 
     this.router = express()
     this.router.disable('x-powered-by')
@@ -171,6 +174,15 @@ class ApiRouter {
     //
     // Current User Routes (Me)
     //
+    this.router.get('/me/audible', AudibleController.getStatus.bind(this))
+    this.router.post('/me/audible/connect', AudibleController.connect.bind(this))
+    this.router.post('/me/audible/complete', AudibleController.complete.bind(this))
+    this.router.patch('/me/audible', AudibleController.update.bind(this))
+    this.router.patch('/me/audible/accounts/:accountId', AudibleController.updateAccount.bind(this))
+    this.router.post('/me/audible/sync', AudibleController.syncNow.bind(this))
+    this.router.delete('/me/audible/accounts/:accountId', AudibleController.disconnectAccount.bind(this))
+    this.router.delete('/me/audible', AudibleController.disconnect.bind(this))
+
     this.router.get('/me', MeController.getCurrentUser.bind(this))
     this.router.get('/me/sessions', MeController.getSessions.bind(this))
     this.router.delete('/me/sessions/:id', MeController.deleteSession.bind(this))

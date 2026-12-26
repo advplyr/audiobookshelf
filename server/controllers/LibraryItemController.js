@@ -69,6 +69,10 @@ class LibraryItemController {
    * @param {Response} res
    */
   async findOne(req, res) {
+    if (this.audibleSyncManager && req.libraryItem?.isBook && !req.query.episode) {
+      await this.audibleSyncManager.pullForRequest(req.user, req.libraryItem)
+    }
+
     const includeEntities = (req.query.include || '').split(',')
     if (req.query.expanded == 1) {
       const item = req.libraryItem.toOldJSONExpanded()
