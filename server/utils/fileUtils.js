@@ -381,6 +381,9 @@ module.exports.sanitizeFilename = (filename, colonReplacement = ' - ') => {
   //   Ref: https://doc.owncloud.com/server/next/admin_manual/troubleshooting/path_filename_length.html
   //   Issue: https://github.com/advplyr/audiobookshelf/issues/1261
   const MAX_FILENAME_BYTES = 255
+  // Linux file systems (ext4, xfs, zfs, btrfs) also limit the name to 255 bytes in utf-8,
+  //   and many characters (such as Chinese) take 3 bytes in utf-8 but only 2 in utf-16
+  //   Issue: https://github.com/advplyr/audiobookshelf/issues/4121
 
   const replacement = ''
   const illegalRe = /[\/\?<>\\:\*\|"]/g
@@ -406,17 +409,22 @@ module.exports.sanitizeFilename = (filename, colonReplacement = ' - ') => {
   const extByteLength = Buffer.byteLength(ext, 'utf16le')
 
   const basenameByteLength = Buffer.byteLength(basename, 'utf16le')
-  if (basenameByteLength + extByteLength > MAX_FILENAME_BYTES) {
+  const extUtf8ByteLength = Buffer.byteLength(ext, 'utf8')
+  const basenameUtf8ByteLength = Buffer.byteLength(basename, 'utf8')
+  if (basenameByteLength + extByteLength > MAX_FILENAME_BYTES || basenameUtf8ByteLength + extUtf8ByteLength > MAX_FILENAME_BYTES) {
     Logger.debug(`[fileUtils] Filename "${filename}" is too long (${basenameByteLength + extByteLength} bytes), trimming basename to ${MAX_FILENAME_BYTES - extByteLength} bytes.`)
 
     const MaxBytesForBasename = MAX_FILENAME_BYTES - extByteLength
+    const MaxUtf8BytesForBasename = MAX_FILENAME_BYTES - extUtf8ByteLength
     let totalBytes = 0
+    let totalUtf8Bytes = 0
     let trimmedBasename = ''
 
     // Add chars until max bytes is reached
     for (const char of basename) {
       totalBytes += Buffer.byteLength(char, 'utf16le')
-      if (totalBytes > MaxBytesForBasename) break
+      totalUtf8Bytes += Buffer.byteLength(char, 'utf8')
+      if (totalBytes > MaxBytesForBasename || totalUtf8Bytes > MaxUtf8BytesForBasename) break
       else trimmedBasename += char
     }
 
