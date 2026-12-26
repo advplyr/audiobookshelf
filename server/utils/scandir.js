@@ -16,11 +16,12 @@ const parseNameString = require('./parsers/parseNameString')
  * @property {string} publishedYear Book mediaType only
  */
 
-function isMediaFile(mediaType, ext, audiobooksOnly = false) {
+function isMediaFile(mediaType, ext, audiobooksOnly = false, ebooksOnly = false) { 
   if (!ext) return false
   const extclean = ext.slice(1).toLowerCase()
   if (mediaType === 'podcast') return globals.SupportedAudioTypes.includes(extclean)
-  else if (audiobooksOnly) return globals.SupportedAudioTypes.includes(extclean)
+  if (audiobooksOnly) return globals.SupportedAudioTypes.includes(extclean)
+  if (ebooksOnly) return globals.SupportedEbookTypes.includes(extclean)
   return globals.SupportedAudioTypes.includes(extclean) || globals.SupportedEbookTypes.includes(extclean)
 }
 
@@ -43,12 +44,13 @@ module.exports.checkFilepathIsAudioFile = checkFilepathIsAudioFile
  * @param {import('./fileUtils').FilePathItem[]} fileItems
  * @param {boolean} audiobooksOnly
  * @param {boolean} [includeNonMediaFiles=false] - Used by the watcher to re-scan when covers/metadata files are added/removed
+ * @param {boolean} [ebooksOnly=false]
  * @returns {Record<string,string[]>} map of files grouped into potential libarary item dirs
  */
-function groupFileItemsIntoLibraryItemDirs(mediaType, fileItems, audiobooksOnly, includeNonMediaFiles = false) {
+function groupFileItemsIntoLibraryItemDirs(mediaType, fileItems, audiobooksOnly, includeNonMediaFiles = false, ebooksOnly = false) {
   // Step 1: Filter out non-book-media files in root dir (with depth of 0)
   const itemsFiltered = fileItems.filter((i) => {
-    return i.deep > 0 || (mediaType === 'book' && isMediaFile(mediaType, i.extension, audiobooksOnly))
+    return i.deep > 0 || (mediaType === 'book' && isMediaFile(mediaType, i.extension, audiobooksOnly, ebooksOnly))
   })
 
   // Step 2: Separate media files and other files
@@ -58,7 +60,7 @@ function groupFileItemsIntoLibraryItemDirs(mediaType, fileItems, audiobooksOnly,
   /** @type {import('./fileUtils').FilePathItem[]} */
   const otherFileItems = []
   itemsFiltered.forEach((item) => {
-    if (isMediaFile(mediaType, item.extension, audiobooksOnly) || (includeNonMediaFiles && isScannableNonMediaFile(item.extension))) {
+    if (isMediaFile(mediaType, item.extension, audiobooksOnly, ebooksOnly) || (includeNonMediaFiles && isScannableNonMediaFile(item.extension))) {
       mediaFileItems.push(item)
     } else {
       otherFileItems.push(item)
