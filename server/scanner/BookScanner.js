@@ -738,6 +738,12 @@ class BookScanner {
       }
     }
 
+    // Chapters are only built by the audio file meta tags source. With it turned off a book with several audio files
+    // would get none, so name the chapters after the files instead.
+    if (!metadataPrecedence.includes('audioMetatags') && !bookMetadata.chapters?.length && audioFiles.length > 1) {
+      bookMetadata.chapters = AudioFileScanner.getBookChaptersFromAudioFileNames(audioFiles)
+    }
+
     // Set cover from library file if one is found otherwise check audiofile
     if (libraryItemData.imageLibraryFiles.length) {
       const coverMatch = libraryItemData.imageLibraryFiles.find((iFile) => /\/cover\.[^.\/]*$/.test(iFile.metadata.path))

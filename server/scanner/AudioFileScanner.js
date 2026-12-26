@@ -595,5 +595,29 @@ class AudioFileScanner {
     }
     return [genreTag]
   }
+
+  /**
+   * One chapter per audio file, titled with the file name. Used when the audio file meta tags source is turned off.
+   * Audio files the user excluded do not get a chapter.
+   *
+   * @param {AudioFile[]} audioFiles
+   * @returns {import('../models/Book').ChapterObject[]}
+   */
+  getBookChaptersFromAudioFileNames(audioFiles) {
+    const chapters = []
+    let currStartTime = 0
+    audioFiles.forEach((file) => {
+      if (file.exclude || !file.duration) return
+      const filename = file.metadata?.filename
+      chapters.push({
+        id: chapters.length,
+        start: currStartTime,
+        end: currStartTime + file.duration,
+        title: filename ? Path.basename(filename, Path.extname(filename)) : `Chapter ${chapters.length}`
+      })
+      currStartTime += file.duration
+    })
+    return chapters
+  }
 }
 module.exports = new AudioFileScanner()
