@@ -111,8 +111,8 @@ class Podcast extends Model {
         autoDownloadEpisodes: !!payload.autoDownloadEpisodes,
         autoDownloadSchedule: autoDownloadSchedule || global.ServerSettings.podcastEpisodeSchedule,
         lastEpisodeCheck: new Date(),
-        maxEpisodesToKeep: 0,
-        maxNewEpisodesToDownload: 3,
+        maxEpisodesToKeep: typeof payload.maxEpisodesToKeep === 'number' ? payload.maxEpisodesToKeep : 0,
+        maxNewEpisodesToDownload: typeof payload.maxNewEpisodesToDownload === 'number' ? payload.maxNewEpisodesToDownload : 3,
         tags,
         genres
       },
