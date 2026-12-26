@@ -1,0 +1,23 @@
+name: Label new issues
+
+on:
+  issues:
+    types: [opened]
+
+permissions:
+  issues: write
+
+jobs:
+  needs-triage:
+    if: github.repository_owner == 'audiobookshelf'
+    runs-on: ubuntu-latest
+    steps:
+      - name: Add labels
+        run: gh issue edit "$NUMBER" --add-label "$LABELS"
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          GH_REPO: ${{ github.repository }}
+          NUMBER: ${{ github.event.issue.number }}
+          # Issues filed outside the web form copy the template's title prefix but don't get its labels
+          LABELS: >-
+            ${{ startsWith(github.event.issue.title, '[Bug]') && 'needs-triage,bug' || startsWith(github.event.issue.title, '[Enhancement]') && 'needs-triage,enhancement' || 'needs-triage' }}
