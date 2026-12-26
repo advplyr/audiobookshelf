@@ -346,8 +346,8 @@ class Auth {
     })
 
     // openid strategy login route (this redirects to the configured openid login provider)
-    router.get('/auth/openid', (req, res) => {
-      const authorizationUrlResponse = this.oidcAuthStrategy.getAuthorizationUrl(req)
+    router.get('/auth/openid', async (req, res) => {
+      const authorizationUrlResponse = await this.oidcAuthStrategy.getAuthorizationUrl(req)
 
       if (authorizationUrlResponse.error) {
         return res.status(authorizationUrlResponse.status).send(authorizationUrlResponse.error)
@@ -370,7 +370,7 @@ class Auth {
     router.get(
       '/auth/openid/callback',
       (req, res, next) => {
-        const sessionKey = this.oidcAuthStrategy.getStrategy()._key
+        const sessionKey = this.oidcAuthStrategy.getStrategy()._sessionKey
 
         if (!req.session[sessionKey]) {
           // Mobile clients send code_verifier and expect a status, not the web login page
@@ -435,7 +435,7 @@ class Auth {
         // While not required by the standard, the passport plugin re-sends the original redirect_uri in the token request
         // We need to set it correctly, as some SSO providers (e.g. keycloak) check that parameter when it is provided
         // We set it here again because the passport param can change between requests
-        return passport.authenticate('openid-client', { redirect_uri: req.session[sessionKey].sso_redirect_uri }, passportCallback(req, res, next))(req, res, next)
+        return passport.authenticate('openid-client', { callbackURL: req.session[sessionKey].sso_redirect_uri }, passportCallback(req, res, next))(req, res, next)
       },
       // on a successfull login: read the cookies and react like the client requested (callback or json)
       this.handleLoginSuccessBasedOnCookie.bind(this)
