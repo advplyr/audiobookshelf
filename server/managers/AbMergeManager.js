@@ -4,6 +4,7 @@ const Logger = require('../Logger')
 const TaskManager = require('./TaskManager')
 const Task = require('../objects/Task')
 const ffmpegHelpers = require('../utils/ffmpegHelpers')
+const musicMetadataHelpers = require('../utils/musicMetadataHelpers')
 const Ffmpeg = require('../libs/fluentFfmpeg')
 const SocketAuthority = require('../SocketAuthority')
 const { isWritable, copyToExisting } = require('../utils/fileUtils')
@@ -61,7 +62,6 @@ class AbMergeManager {
     const targetFilename = audiobookBaseName + '.m4b'
     const itemCachePath = Path.join(this.itemsCacheDir, libraryItem.id)
     const tempFilepath = Path.join(itemCachePath, targetFilename)
-    const ffmetadataPath = Path.join(itemCachePath, 'ffmetadata.txt')
     const libraryItemDir = libraryItem.isFile ? Path.dirname(libraryItem.path) : libraryItem.path
     const taskData = {
       libraryItemId: libraryItem.id,
@@ -73,10 +73,9 @@ class AbMergeManager {
       targetFilename,
       targetFilepath: Path.join(libraryItemDir, targetFilename),
       itemCachePath,
-      ffmetadataObject: ffmpegHelpers.getFFMetadataObject(libraryItem, 1),
+      commonMetadata: musicMetadataHelpers.getCommonMetadata(libraryItem),
       chapters: libraryItem.media.chapters?.map((c) => ({ ...c })),
       coverPath: libraryItem.media.coverPath,
-      ffmetadataPath,
       duration: libraryItem.media.duration,
       encodeOptions: options
     }
@@ -120,18 +119,6 @@ class AbMergeManager {
       return
     }
 
-    // Create ffmetadata file
-    if (!(await ffmpegHelpers.writeFFMetadataFile(task.data.ffmetadataObject, task.data.chapters, task.data.ffmetadataPath))) {
-      Logger.error(`[AudioMetadataManager] Failed to write ffmetadata file for audiobook "${task.data.libraryItemId}"`)
-      const taskFailedString = {
-        text: 'Failed to write metadata file',
-        key: 'MessageTaskFailedToWriteMetadataFile'
-      }
-      task.setFailed(taskFailedString)
-      this.removeTask(task, true)
-      return
-    }
-
     this.pendingTasks.push({
       id: task.id,
       task
@@ -153,6 +140,7 @@ class AbMergeManager {
       await ffmpegHelpers.mergeAudioFiles(libraryItem.media.includedAudioFiles, task.data.duration, task.data.itemCachePath, task.data.tempFilepath, encodingOptions, (progress) => trackProgressMonitor.update(progress), task.data.ffmpeg)
       delete task.data.ffmpeg
       trackProgressMonitor.finish()
+      if (task.isFailed) return
     } catch (error) {
       if (error.message === 'FFMPEG_CANCELED') {
         Logger.info(`[AbMergeManager] Task cancelled ${task.id}`)
@@ -170,25 +158,30 @@ class AbMergeManager {
 
     // Write metadata to merged file
     try {
-      task.data.ffmpeg = new Ffmpeg()
-      await ffmpegHelpers.addCoverAndMetadataToFile(
+      task.data.metadataPromise = musicMetadataHelpers.addCoverAndMetadataToFile(
         task.data.tempFilepath,
         task.data.coverPath,
-        task.data.ffmetadataPath,
+        task.data.commonMetadata,
+        task.data.chapters,
         1,
-        'audio/mp4',
+        1,
+        task.data.duration,
         (progress) => {
+          if (task.isFailed) return
           Logger.debug(`[AbMergeManager] Embedding metadata progress: ${100 * encodeFraction + progress * embedFraction}`)
           SocketAuthority.adminEmitter('task_progress', { libraryItemId: libraryItem.id, progress: 100 * encodeFraction + progress * embedFraction })
-        },
-        task.data.ffmpeg
+        }
       )
-      delete task.data.ffmpeg
+      await task.data.metadataPromise
+      if (task.isFailed) return
     } catch (error) {
+      // Drop the rejected promise before cleanup, which otherwise waits for it.
+      delete task.data.metadataPromise
+      if (task.isFailed) return
       if (error.message === 'FFMPEG_CANCELED') {
         Logger.info(`[AbMergeManager] Task cancelled ${task.id}`)
       } else {
-        Logger.error(`[AbMergeManager] Failed to embed metadata in file "${task.data.tempFilepath}"`)
+        Logger.error(`[AbMergeManager] Failed to embed metadata in file "${task.data.tempFilepath}"`, error)
         const taskFailedString = {
           text: `Failed to embed metadata in file ${Path.basename(task.data.tempFilepath)}`,
           key: 'MessageTaskFailedToEmbedMetadataInFile',
@@ -199,6 +192,8 @@ class AbMergeManager {
       }
       return
     }
+
+    delete task.data.metadataPromise
 
     // Move library item tracks to cache
     for (const [index, trackPath] of task.data.originalTrackPaths.entries()) {
@@ -243,9 +238,6 @@ class AbMergeManager {
       return
     }
 
-    // Remove ffmetadata file
-    await fs.remove(task.data.ffmetadataPath)
-
     task.setFinished()
     await this.removeTask(task, false)
     Logger.info(`[AbMergeManager] Ab task finished ${task.id}`)
@@ -271,6 +263,14 @@ class AbMergeManager {
       }
     }
 
+    // A disk-staged metadata write cannot be killed like FFmpeg. Let it settle
+    // before deleting its private output; runAudiobookMerge checks isFailed
+    // before touching any original tracks.
+    if (task.data.metadataPromise) {
+      await task.data.metadataPromise.catch(() => {})
+      delete task.data.metadataPromise
+    }
+
     if (removeTempFilepath) {
       // On failed tasks remove the bad file if it exists
       if (await fs.pathExists(task.data.tempFilepath)) {
@@ -281,16 +281,6 @@ class AbMergeManager {
           })
           .catch((err) => {
             Logger.error('[AbMergeManager] Failed to delete target file', err)
-          })
-      }
-      if (await fs.pathExists(task.data.ffmetadataPath)) {
-        await fs
-          .remove(task.data.ffmetadataPath)
-          .then(() => {
-            Logger.info('[AbMergeManager] Deleted ffmetadata file', task.data.ffmetadataPath)
-          })
-          .catch((err) => {
-            Logger.error('[AbMergeManager] Failed to delete ffmetadata file', err)
           })
       }
     }
