@@ -862,7 +862,11 @@ class LibraryItemController {
       if (libraryItem.isFile) {
         Logger.warn(`[LibraryItemController] Re-scanning file library items not yet supported`)
       } else {
-        await LibraryItemScanner.scanLibraryItem(libraryItem.id)
+        try {
+          await LibraryItemScanner.scanLibraryItem(libraryItem.id)
+        } catch (error) {
+          Logger.error(`[LibraryItemController] Failed to scan library item "${libraryItem.id}"`, error)
+        }
       }
     }
 
@@ -886,11 +890,16 @@ class LibraryItemController {
       return res.sendStatus(500)
     }
 
-    const result = await LibraryItemScanner.scanLibraryItem(req.libraryItem.id)
-    await Database.resetLibraryIssuesFilterData(req.libraryItem.libraryId)
-    res.json({
-      result: Object.keys(ScanResult).find((key) => ScanResult[key] == result)
-    })
+    try {
+      const result = await LibraryItemScanner.scanLibraryItem(req.libraryItem.id)
+      await Database.resetLibraryIssuesFilterData(req.libraryItem.libraryId)
+      res.json({
+        result: Object.keys(ScanResult).find((key) => ScanResult[key] == result)
+      })
+    } catch (error) {
+      Logger.error(`[LibraryItemController] Failed to scan library item "${req.libraryItem.id}"`, error)
+      res.status(500).send(error.message || 'Failed to scan library item')
+    }
   }
 
   /**

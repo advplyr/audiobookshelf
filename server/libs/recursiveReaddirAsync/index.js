@@ -333,7 +333,9 @@ function statDirItem(collection, i, settings, progress, deep) {
       const item = collection[i];
       if (settings.mode === exports.LIST) {
         const result = yield listDir(item.fullname, settings, progress, deep + 1);
-        if (result.length) {
+        if (result && result.error) {
+          item.error = result.error;
+        } else if (result && result.length) {
           collection = collection.concat(result);
         }
       }

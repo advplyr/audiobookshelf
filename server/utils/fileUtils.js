@@ -58,7 +58,36 @@ function getFileStat(path) {
   }
 }
 
-async function getFileTimestampsWithIno(path) {
+const TRANSIENT_IO_ERROR_CODES = new Set(['EIO', 'ETIMEDOUT', 'ENOTCONN', 'ESTALE', 'EREMOTEIO', 'ENXIO', 'EHOSTDOWN', 'EHOSTUNREACH', 'ENETDOWN', 'ENETUNREACH', 'EAGAIN', 'EBUSY', 'EMFILE', 'ENFILE'])
+
+function isTransientIOError(err) {
+  return Boolean(err && typeof err.code === 'string' && TRANSIENT_IO_ERROR_CODES.has(err.code))
+}
+module.exports.isTransientIOError = isTransientIOError
+
+/**
+ * Check if a path exists, returning false only for ENOENT/ENOTDIR and rethrowing I/O errors.
+ * @param {string} targetPath
+ * @returns {Promise<boolean>}
+ */
+async function checkPathExistsStrict(targetPath) {
+  try {
+    await fs.access(targetPath)
+    return true
+  } catch (err) {
+    if (err && (err.code === 'ENOENT' || err.code === 'ENOTDIR')) {
+      return false
+    }
+    throw err
+  }
+}
+module.exports.checkPathExistsStrict = checkPathExistsStrict
+
+/**
+ * @param {string} path
+ * @param {{ throwOnTransientError?: boolean }} [options]
+ */
+async function getFileTimestampsWithIno(path, options = {}) {
   try {
     var stat = await fs.stat(path, { bigint: true })
     return {
@@ -70,6 +99,9 @@ async function getFileTimestampsWithIno(path) {
     }
   } catch (err) {
     Logger.error(`[fileUtils] Failed to getFileTimestampsWithIno for path "${path}"`, err)
+    if (options.throwOnTransientError && isTransientIOError(err)) {
+      throw err
+    }
     return false
   }
 }
@@ -216,7 +248,10 @@ module.exports.recurseFiles = async (path, relPathToReplace = null) => {
   let list = await rra.list(path, options)
   if (list.error) {
     Logger.error('[fileUtils] Recurse files error', list.error)
-    return []
+    if (list.error.code === 'ENOENT' || list.error.code === 'ENOTDIR') {
+      return []
+    }
+    throw list.error
   }
 
   const directoriesToIgnore = []
@@ -225,6 +260,9 @@ module.exports.recurseFiles = async (path, relPathToReplace = null) => {
     .filter((item) => {
       if (item.error) {
         Logger.error(`[fileUtils] Recurse files file "${item.fullname}" has error`, item.error)
+        if (isTransientIOError(item.error)) {
+          throw item.error
+        }
         return false
       }
 
