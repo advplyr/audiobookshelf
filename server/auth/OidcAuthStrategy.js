@@ -2,6 +2,7 @@ const { LRUCache } = require('lru-cache')
 const { Request, Response } = require('express')
 const passport = require('passport')
 const OpenIDClient = require('openid-client')
+const { Strategy } = require('openid-client/passport')
 const axios = require('axios')
 const Database = require('../Database')
 const Logger = require('../Logger')
@@ -24,17 +25,14 @@ class OidcAuthStrategy {
 
   /**
    * Get the passport strategy instance
-   * @returns {OpenIDClient.Strategy}
+   * @returns {Strategy}
    */
   getStrategy() {
     if (!this.strategy) {
-      this.strategy = new OpenIDClient.Strategy(
+      this.strategy = new Strategy(
         {
-          client: this.getClient(),
-          params: {
-            redirect_uri: `${global.ServerSettings.authOpenIDSubfolderForRedirectURLs}/auth/openid/callback`,
-            scope: this.getScope()
-          }
+          config: this.getClient(),
+          scope: this.getScope()
         },
         this.verifyCallback.bind(this)
       )
@@ -44,7 +42,7 @@ class OidcAuthStrategy {
 
   /**
    * Get the OpenID Connect client
-   * @returns {OpenIDClient.Client}
+   * @returns {OpenIDClient.Configuration}
    */
   getClient() {
     if (!this.client) {
@@ -52,23 +50,28 @@ class OidcAuthStrategy {
         throw new Error('OpenID Connect settings are not valid')
       }
 
-      // Custom req timeout see: https://github.com/panva/node-openid-client/blob/main/docs/README.md#customizing
-      OpenIDClient.custom.setHttpOptionsDefaults({ timeout: 10000 })
+      this.client = new OpenIDClient.Configuration(
+        {
+          issuer: global.ServerSettings.authOpenIDIssuerURL,
+          authorization_endpoint: global.ServerSettings.authOpenIDAuthorizationURL,
+          token_endpoint: global.ServerSettings.authOpenIDTokenURL,
+          userinfo_endpoint: global.ServerSettings.authOpenIDUserInfoURL,
+          jwks_uri: global.ServerSettings.authOpenIDJwksURL,
+          end_session_endpoint: global.ServerSettings.authOpenIDLogoutURL
+        },
+        global.ServerSettings.authOpenIDClientID,
+        {
+          id_token_signed_response_alg: global.ServerSettings.authOpenIDTokenSigningAlgorithm
+        },
+        OpenIDClient.ClientSecretBasic(global.ServerSettings.authOpenIDClientSecret)
+      )
 
-      const openIdIssuerClient = new OpenIDClient.Issuer({
-        issuer: global.ServerSettings.authOpenIDIssuerURL,
-        authorization_endpoint: global.ServerSettings.authOpenIDAuthorizationURL,
-        token_endpoint: global.ServerSettings.authOpenIDTokenURL,
-        userinfo_endpoint: global.ServerSettings.authOpenIDUserInfoURL,
-        jwks_uri: global.ServerSettings.authOpenIDJwksURL,
-        end_session_endpoint: global.ServerSettings.authOpenIDLogoutURL
-      }).Client
-
-      this.client = new openIdIssuerClient({
-        client_id: global.ServerSettings.authOpenIDClientID,
-        client_secret: global.ServerSettings.authOpenIDClientSecret,
-        id_token_signed_response_alg: global.ServerSettings.authOpenIDTokenSigningAlgorithm
-      })
+      // Timeout in seconds
+      this.client.timeout = 10
+      // openid-client v6 only allows https requests by default
+      OpenIDClient.allowInsecureRequests(this.client)
+      // openid-client v6 does not verify the id_token signature by default
+      OpenIDClient.enableNonRepudiationChecks(this.client)
     }
     return this.client
   }
@@ -111,10 +114,11 @@ class OidcAuthStrategy {
   /**
    * Verify callback for OpenID Connect authentication
    * @param {Object} tokenset
-   * @param {Object} userinfo
    * @param {Function} done - Passport callback
    */
-  async verifyCallback(tokenset, userinfo, done) {
+  async verifyCallback(tokenset, done) {
+    const userinfo = await OpenIDClient.fetchUserInfo(this.getClient(), tokenset.access_token, tokenset.claims().sub)
+
     let isNewUser = false
     let user = null
     try {
@@ -152,10 +156,8 @@ class OidcAuthStrategy {
       await this.setUserGroup(user, userinfo)
       await this.updateUserPermissions(user, userinfo)
 
-      // We also have to save the id_token for later (used for logout) because we cannot set cookies here
-      user.openid_id_token = tokenset.id_token
-
-      return done(null, user)
+      // Pass the id_token in Passport info so Auth stores it on the created Session instead of a cookie
+      return done(null, user, { oidcIdToken: tokenset.id_token || null })
     } catch (error) {
       Logger.error(`[OidcAuth] openid callback error: ${error?.message}\n${error?.stack}`)
       // Remove new user if an error occurs
@@ -247,9 +249,9 @@ class OidcAuthStrategy {
    * Generate PKCE parameters for the authorization request
    * @param {Request} req
    * @param {boolean} isMobileFlow
-   * @returns {Object|{error: string}}
+   * @returns {Promise<Object|{error: string}>}
    */
-  generatePkce(req, isMobileFlow) {
+  async generatePkce(req, isMobileFlow) {
     if (isMobileFlow) {
       if (!req.query.code_challenge) {
         return {
@@ -266,8 +268,8 @@ class OidcAuthStrategy {
         code_challenge_method: req.query.code_challenge_method || 'S256'
       }
     } else {
-      const code_verifier = OpenIDClient.generators.codeVerifier()
-      const code_challenge = OpenIDClient.generators.codeChallenge(code_verifier)
+      const code_verifier = OpenIDClient.randomPKCECodeVerifier()
+      const code_challenge = await OpenIDClient.calculatePKCECodeChallenge(code_verifier)
       return { code_challenge, code_challenge_method: 'S256', code_verifier }
     }
   }
@@ -286,14 +288,13 @@ class OidcAuthStrategy {
    * Get the authorization URL for OpenID Connect
    * Calls client manually because the strategy does not support forwarding the code challenge for the mobile flow
    * @param {Request} req
-   * @returns {{ authorizationUrl: string }|{status: number, error: string}}
+   * @returns {Promise<{ authorizationUrl: string }|{status: number, error: string}>}
    */
-  getAuthorizationUrl(req) {
-    const client = this.getClient()
-    const strategy = this.getStrategy()
-    const sessionKey = strategy._key
-
+  async getAuthorizationUrl(req) {
     try {
+      const client = this.getClient()
+      const sessionKey = this.getStrategy()._sessionKey
+
       const { origin } = getRequestOrigin(req)
       const hostUrl = new URL(origin)
       const isMobileFlow = req.query.response_type === 'code' || req.query.redirect_uri || req.query.code_challenge
@@ -308,7 +309,7 @@ class OidcAuthStrategy {
       }
 
       // Generate a state on web flow or if no state supplied
-      const state = !isMobileFlow || !req.query.state ? OpenIDClient.generators.random() : req.query.state
+      const state = !isMobileFlow || !req.query.state ? OpenIDClient.randomState() : req.query.state
 
       // Redirect URL for the SSO provider
       let redirectUri
@@ -340,11 +341,9 @@ class OidcAuthStrategy {
         }
       }
 
-      // Update the strategy's redirect_uri for this request
-      strategy._params.redirect_uri = redirectUri
       Logger.debug(`[OidcAuth] OIDC redirect_uri=${redirectUri}`)
 
-      const pkceData = this.generatePkce(req, isMobileFlow)
+      const pkceData = await this.generatePkce(req, isMobileFlow)
       if (pkceData.error) {
         return {
           status: 400,
@@ -355,22 +354,20 @@ class OidcAuthStrategy {
       req.session[sessionKey] = {
         ...req.session[sessionKey],
         state: state,
-        max_age: strategy._params.max_age,
         response_type: 'code',
         code_verifier: pkceData.code_verifier, // not null if web flow
         mobile: req.query.redirect_uri, // Used in the abs callback later, set mobile if redirect_uri is filled out
         sso_redirect_uri: redirectUri // Save the redirect_uri (for the SSO Provider) for the callback
       }
 
-      const authorizationUrl = client.authorizationUrl({
-        ...strategy._params,
+      const authorizationUrl = OpenIDClient.buildAuthorizationUrl(client, {
         redirect_uri: redirectUri,
         state: state,
         response_type: 'code',
         scope: this.getScope(),
         code_challenge: pkceData.code_challenge,
         code_challenge_method: pkceData.code_challenge_method
-      })
+      }).href
 
       return {
         authorizationUrl,
@@ -403,7 +400,7 @@ class OidcAuthStrategy {
       return null
     }
 
-    if (client.issuer.end_session_endpoint && client.issuer.end_session_endpoint.length > 0) {
+    if (client.serverMetadata().end_session_endpoint) {
       let postLogoutRedirectUri = null
 
       if (authMethod === 'openid') {
@@ -421,10 +418,10 @@ class OidcAuthStrategy {
       //  &post_logout_redirect_uri=audiobookshelf://login to the received logout url by itself which is the simplest solution
       //   (The URL needs to be whitelisted in the config of the SSO/ID provider)
 
-      return client.endSessionUrl({
-        id_token_hint: idToken,
-        post_logout_redirect_uri: postLogoutRedirectUri
-      })
+      const params = {}
+      if (idToken) params.id_token_hint = idToken
+      if (postLogoutRedirectUri) params.post_logout_redirect_uri = postLogoutRedirectUri
+      return OpenIDClient.buildEndSessionUrl(client, params).href
     }
 
     return null

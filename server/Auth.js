@@ -250,7 +250,7 @@ class Auth {
     // For API based auth (e.g. mobile), we will return the refresh token in the response
     const isApiBased = this.isAuthMethodAPIBased(req.cookies.auth_method)
     Logger.debug(`[Auth] handleLoginSuccessBasedOnCookie: isApiBased: ${isApiBased}, auth_method: ${req.cookies.auth_method}`)
-    const userResponse = await this.handleLoginSuccess(req, res, isApiBased)
+    const userResponse = await this.handleLoginSuccess(req, res, isApiBased, res.locals?.oidcIdToken || null)
 
     if (isApiBased) {
       // REST request - send data
@@ -279,10 +279,11 @@ class Auth {
    * @param {Request} req
    * @param {Response} res
    * @param {boolean} returnTokens
+   * @param {string|null} [oidcIdToken]
    */
-  async handleLoginSuccess(req, res, returnTokens = false) {
+  async handleLoginSuccess(req, res, returnTokens = false, oidcIdToken = null) {
     // Create tokens and session
-    const { accessToken, refreshToken } = await this.tokenManager.createTokensAndSession(req.user, req)
+    const { accessToken, refreshToken } = await this.tokenManager.createTokensAndSession(req.user, req, oidcIdToken)
 
     const userResponse = await this.getUserLoginResponsePayload(req.user)
 
@@ -346,8 +347,8 @@ class Auth {
     })
 
     // openid strategy login route (this redirects to the configured openid login provider)
-    router.get('/auth/openid', (req, res) => {
-      const authorizationUrlResponse = this.oidcAuthStrategy.getAuthorizationUrl(req)
+    router.get('/auth/openid', async (req, res) => {
+      const authorizationUrlResponse = await this.oidcAuthStrategy.getAuthorizationUrl(req)
 
       if (authorizationUrlResponse.error) {
         return res.status(authorizationUrlResponse.status).send(authorizationUrlResponse.error)
@@ -370,7 +371,7 @@ class Auth {
     router.get(
       '/auth/openid/callback',
       (req, res, next) => {
-        const sessionKey = this.oidcAuthStrategy.getStrategy()._key
+        const sessionKey = this.oidcAuthStrategy.getStrategy()._sessionKey
 
         if (!req.session[sessionKey]) {
           // Mobile clients send code_verifier and expect a status, not the web login page
@@ -422,11 +423,9 @@ class Auth {
                 return handleAuthError(isMobile, 500, 'Error during login', `[Auth] Error in openid callback: ${loginError}`)
               }
 
-              // The id_token does not provide access to the user, but is used to identify the user to the SSO provider
-              //   instead it containts a JWT with userinfo like user email, username, etc.
-              //   the client will get to know it anyway in the logout url according to the oauth2 spec
-              //   so it is safe to send it to the client, but we use strict settings
-              res.cookie('openid_id_token', user.openid_id_token, { maxAge: 1000 * 60 * 60 * 24 * 365 * 10, httpOnly: true, secure: true, sameSite: 'Strict' })
+              // Retain the id_token on res.locals until handleLoginSuccess stores it on the Session row
+              res.locals = res.locals || {}
+              res.locals.oidcIdToken = info?.oidcIdToken || null
               next()
             })
           }
@@ -435,7 +434,7 @@ class Auth {
         // While not required by the standard, the passport plugin re-sends the original redirect_uri in the token request
         // We need to set it correctly, as some SSO providers (e.g. keycloak) check that parameter when it is provided
         // We set it here again because the passport param can change between requests
-        return passport.authenticate('openid-client', { redirect_uri: req.session[sessionKey].sso_redirect_uri }, passportCallback(req, res, next))(req, res, next)
+        return passport.authenticate('openid-client', { callbackURL: req.session[sessionKey].sso_redirect_uri }, passportCallback(req, res, next))(req, res, next)
       },
       // on a successfull login: read the cookies and react like the client requested (callback or json)
       this.handleLoginSuccessBasedOnCookie.bind(this)
@@ -476,11 +475,18 @@ class Auth {
       const headerToken = req.headers['x-refresh-token']
       const refreshToken = typeof cookieToken === 'string' ? cookieToken : typeof headerToken === 'string' ? headerToken : null
       const allDevices = req.query.allDevices === '1'
+      const authMethod = req.cookies.auth_method
+      const isOidcLogout = authMethod === 'openid' || authMethod === 'openid-mobile'
 
       // Clear refresh token cookie
       res.clearCookie('refresh_token', {
         path: '/'
       })
+
+      let oidcIdToken = null
+      if (isOidcLogout && refreshToken) {
+        oidcIdToken = await this.tokenManager.getOidcIdTokenForRefreshToken(refreshToken)
+      }
 
       if (allDevices) {
         await this.tokenManager.invalidateAllSessionsForRefreshToken(refreshToken)
@@ -494,14 +500,13 @@ class Auth {
         if (err) {
           res.sendStatus(500)
         } else {
-          const authMethod = req.cookies.auth_method
-
           res.clearCookie('auth_method')
 
           let logoutUrl = null
 
-          if (authMethod === 'openid' || authMethod === 'openid-mobile') {
-            logoutUrl = this.oidcAuthStrategy.getEndSessionUrl(req, req.cookies.openid_id_token, authMethod)
+          if (isOidcLogout) {
+            const legacyIdToken = typeof req.cookies.openid_id_token === 'string' && req.cookies.openid_id_token ? req.cookies.openid_id_token : null
+            logoutUrl = this.oidcAuthStrategy.getEndSessionUrl(req, oidcIdToken || legacyIdToken, authMethod)
             res.clearCookie('openid_id_token')
           }
 

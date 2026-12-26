@@ -22,6 +22,8 @@ class Session extends Model {
     this.lastRefreshToken
     /** @type {Date} */
     this.lastRefreshTokenExpiresAt
+    /** @type {string|null} */
+    this.oidcIdToken
 
     // Expanded properties
 
@@ -29,8 +31,14 @@ class Session extends Model {
     this.user
   }
 
-  static async createSession(userId, ipAddress, userAgent, refreshToken, expiresAt) {
-    const session = await Session.create({ userId, ipAddress, userAgent, refreshToken, expiresAt })
+  toJSON() {
+    const values = super.toJSON()
+    delete values.oidcIdToken
+    return values
+  }
+
+  static async createSession(userId, ipAddress, userAgent, refreshToken, expiresAt, oidcIdToken = null) {
+    const session = await Session.create({ userId, ipAddress, userAgent, refreshToken, expiresAt, oidcIdToken })
     return session
   }
 
@@ -77,6 +85,10 @@ class Session extends Model {
         },
         lastRefreshTokenExpiresAt: {
           type: DataTypes.DATE,
+          allowNull: true
+        },
+        oidcIdToken: {
+          type: DataTypes.TEXT,
           allowNull: true
         }
       },

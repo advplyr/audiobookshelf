@@ -1,8 +1,9 @@
 const { expect } = require('chai')
 const sinon = require('sinon')
-const { Op } = require('sequelize')
+const { Op, Sequelize } = require('sequelize')
 
 const Database = require('../../../server/Database')
+const Logger = require('../../../server/Logger')
 const jwt = require('../../../server/libs/jsonwebtoken')
 
 // Database → Auth → TokenManager circular require can leave TokenManager with a partial Database reference; reload before each test
@@ -142,6 +143,61 @@ describe('TokenManager', () => {
 
       expect(sessionDestroy.calledOnceWith(sinon.match({ where: { userId } }))).to.be.true
       expect(result).to.equal(null)
+    })
+  })
+
+  describe('Session oidcIdToken persistence', () => {
+    let user
+
+    beforeEach(async () => {
+      global.ServerSettings = {}
+      Database.sequelize = new Sequelize({ dialect: 'sqlite', storage: ':memory:', logging: false })
+      Database.sequelize.uppercaseFirst = (str) => (str ? `${str[0].toUpperCase()}${str.substr(1)}` : '')
+      await Database.buildModels()
+
+      sinon.stub(Logger, 'info')
+      sinon.stub(Logger, 'debug')
+      sinon.stub(Logger, 'warn')
+      sinon.stub(Logger, 'error')
+
+      user = await Database.userModel.create({ username: 'oidc-user', type: 'user', isActive: true })
+    })
+
+    afterEach(async () => {
+      await Database.sequelize.close()
+    })
+
+    it('persists and retrieves a realistically sized PQ ID token on the session and excludes it from toJSON', async () => {
+      // ML-DSA-87 JWTs exceed the ~4 KB browser cookie limit (~6.2 KB base64url signature plus header/payload)
+      const pqIdToken = `${Buffer.from('{"alg":"ML-DSA-87","typ":"JWT"}').toString('base64url')}.${Buffer.from('{"sub":"user-1","iss":"https://idp.example"}').toString('base64url')}.${'A'.repeat(6200)}`
+      const req = { headers: { 'user-agent': 'TestBrowser/1.0' }, socket: { remoteAddress: '127.0.0.1' } }
+
+      const { refreshToken, session } = await tokenManager.createTokensAndSession(user, req, pqIdToken)
+
+      expect(pqIdToken.length).to.be.greaterThan(4096)
+      expect(session.oidcIdToken).to.equal(pqIdToken)
+      expect(session.toJSON()).to.not.have.property('oidcIdToken')
+      expect(await tokenManager.getOidcIdTokenForRefreshToken(refreshToken)).to.equal(pqIdToken)
+
+      // Deleting the session removes the stored ID token
+      await tokenManager.invalidateRefreshToken(refreshToken)
+      expect(await tokenManager.getOidcIdTokenForRefreshToken(refreshToken)).to.equal(null)
+    })
+
+    it('defaults oidcIdToken to null when omitted and preserves it across refresh token rotation', async () => {
+      const req = { headers: { 'user-agent': 'TestBrowser/1.0' }, socket: { remoteAddress: '127.0.0.1' }, get: () => null }
+      const res = { cookie: sinon.spy() }
+
+      const localResult = await tokenManager.createTokensAndSession(user, req)
+      expect(localResult.session.oidcIdToken).to.equal(null)
+      expect(await tokenManager.getOidcIdTokenForRefreshToken(localResult.refreshToken)).to.equal(null)
+
+      const pqIdToken = `hdr.pay.${'B'.repeat(5000)}`
+      const oidcResult = await tokenManager.createTokensAndSession(user, req, pqIdToken)
+      const rotated = await tokenManager.rotateTokensForSession(oidcResult.session, user, req, res)
+
+      expect(await tokenManager.getOidcIdTokenForRefreshToken(rotated.refreshToken)).to.equal(pqIdToken)
+      expect(await tokenManager.getOidcIdTokenForRefreshToken(oidcResult.refreshToken)).to.equal(pqIdToken)
     })
   })
 })
