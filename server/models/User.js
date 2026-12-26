@@ -710,9 +710,10 @@ class User extends Model {
    * TODO: Uses old model and should account for the different between ebook/audiobook progress
    *
    * @param {ProgressUpdatePayload} progressPayload
-   * @returns {Promise<{ mediaProgress: import('./MediaProgress'), error: [string], statusCode: [number] }>}
+   * @param {{ lwwTimestamp?: number }} [options]
+   * @returns {Promise<{ mediaProgress?: import('./MediaProgress')|null, skippedStale?: boolean, error?: string, statusCode?: number }>}
    */
-  async createUpdateMediaProgressFromPayload(progressPayload) {
+  async createUpdateMediaProgressFromPayload(progressPayload, options = {}) {
     /** @type {import('./MediaProgress')|null} */
     let mediaProgress = null
     let mediaItemId = null
@@ -807,10 +808,27 @@ class User extends Model {
       mediaProgress = libraryItem.media.mediaProgresses?.[0]
     }
 
+    const lwwTimestamp = typeof options?.lwwTimestamp === 'number' && Number.isFinite(options.lwwTimestamp) ? options.lwwTimestamp : null
+    const upsertCachedProgress = (mp) => {
+      const exists = this.mediaProgresses.some((item) => item.id === mp.id)
+      this.mediaProgresses = exists ? this.mediaProgresses.map((item) => (item.id === mp.id ? mp : item)) : [...this.mediaProgresses, mp]
+    }
+
     if (mediaProgress) {
+      const progressAudioUpdatedAt = mediaProgress.extraData?.audioUpdatedAt ?? mediaProgress.updatedAt.valueOf()
+      if (lwwTimestamp !== null && progressAudioUpdatedAt > lwwTimestamp) {
+        upsertCachedProgress(mediaProgress)
+        return {
+          mediaProgress: null,
+          skippedStale: true
+        }
+      }
       mediaProgress = await mediaProgress.applyProgressUpdate(progressPayload)
-      this.mediaProgresses = this.mediaProgresses.map((mp) => (mp.id === mediaProgress.id ? mediaProgress : mp))
+      upsertCachedProgress(mediaProgress)
     } else {
+      const hasAudioOrFinishUpdate = !isNullOrNaN(progressPayload.currentTime) || !isNullOrNaN(progressPayload.duration) || progressPayload.isFinished !== undefined
+      const lastUpdateMs = progressPayload.lastUpdate && typeof progressPayload.lastUpdate !== 'boolean' ? new Date(progressPayload.lastUpdate).valueOf() : NaN
+      const audioUpdatedAt = hasAudioOrFinishUpdate ? (Number.isFinite(lastUpdateMs) && lastUpdateMs > 0 ? Math.min(lastUpdateMs, Date.now()) : Date.now()) : 0
       const newMediaProgressPayload = {
         userId: this.id,
         mediaItemId,
@@ -826,7 +844,8 @@ class User extends Model {
         createdAt: progressPayload.createdAt || new Date(),
         extraData: {
           libraryItemId: progressPayload.libraryItemId,
-          progress: isNullOrNaN(progressPayload.progress) ? 0 : Number(progressPayload.progress)
+          progress: isNullOrNaN(progressPayload.progress) ? 0 : Number(progressPayload.progress),
+          audioUpdatedAt
         }
       }
       if (newMediaProgressPayload.isFinished) {

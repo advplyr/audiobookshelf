@@ -252,6 +252,16 @@ class MediaProgress extends Model {
       this.finishedAt = null
     }
 
+    // Track audio/finish update timestamp separately so ebook-only updates do not block open audio sessions
+    if (this.changed('currentTime') || this.changed('duration') || this.changed('isFinished')) {
+      const lastUpdateMs = progressPayload.lastUpdate && typeof progressPayload.lastUpdate !== 'boolean' ? new Date(progressPayload.lastUpdate).valueOf() : NaN
+      this.extraData.audioUpdatedAt = Number.isFinite(lastUpdateMs) && lastUpdateMs > 0 ? Math.min(lastUpdateMs, Date.now()) : Date.now()
+      this.changed('extraData', true)
+    } else if (this.changed() && this.extraData.audioUpdatedAt === undefined && this.updatedAt) {
+      this.extraData.audioUpdatedAt = this.updatedAt.valueOf()
+      this.changed('extraData', true)
+    }
+
     await this.save()
 
     // For local sync
