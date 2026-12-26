@@ -148,16 +148,12 @@ class SocketAuthority {
    */
   async close() {
     Logger.info('[SocketAuthority] closing...')
-    const closePromises = this.socketIoServers.map((io) => {
-      return new Promise((resolve) => {
-        Logger.info(`[SocketAuthority] Closing Socket.IO server: ${io.path}`)
-        io.close(() => {
-          Logger.info(`[SocketAuthority] Socket.IO server closed: ${io.path}`)
-          resolve()
-        })
-      })
-    })
-    await Promise.all(closePromises)
+    for (const io of this.socketIoServers) {
+      Logger.info(`[SocketAuthority] Closing Socket.IO server: ${io.path}`)
+      io.disconnectSockets?.(true)
+      io.engine?.close?.()
+      Logger.info(`[SocketAuthority] Socket.IO server closed: ${io.path}`)
+    }
     Logger.info('[SocketAuthority] closed')
     this.socketIoServers = []
   }

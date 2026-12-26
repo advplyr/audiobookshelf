@@ -267,20 +267,32 @@ class Server {
   }
 
   /**
-   * Listen for SIGINT and uncaught exceptions
+   * Listen for SIGINT/SIGTERM and uncaught exceptions
    */
   initProcessEventListeners() {
-    let sigintAlreadyReceived = false
-    process.on('SIGINT', async () => {
-      if (!sigintAlreadyReceived) {
-        sigintAlreadyReceived = true
-        Logger.info('SIGINT (Ctrl+C) received. Shutting down...')
-        await this.stop()
-        Logger.info('Server stopped. Exiting.')
-      } else {
-        Logger.info('SIGINT (Ctrl+C) received again. Exiting immediately.')
+    let shutdownAlreadyReceived = false
+    const handleShutdownSignal = async (signal) => {
+      try {
+        if (!shutdownAlreadyReceived) {
+          shutdownAlreadyReceived = true
+          Logger.info(`${signal} received. Shutting down...`)
+          await this.stop()
+          Logger.info('Server stopped. Exiting.')
+          process.exit(0)
+          return
+        }
+        Logger.info(`${signal} received again. Exiting immediately.`)
+        process.exit(1)
+      } catch (error) {
+        Logger.error(`[Server] Error during shutdown`, error)
+        process.exit(1)
       }
-      process.exit(0)
+    }
+    process.on('SIGINT', () => {
+      handleShutdownSignal('SIGINT').catch(() => process.exit(1))
+    })
+    process.on('SIGTERM', () => {
+      handleShutdownSignal('SIGTERM').catch(() => process.exit(1))
     })
 
     /**
@@ -590,16 +602,67 @@ class Server {
 
   /**
    * Gracefully stop server
-   * Stops watcher and socket server
+   * Stops watcher, socket server, HTTP server, and database connection
    */
   async stop() {
     Logger.info('=== Stopping Server ===')
-    Watcher.close()
-    Logger.info('[Server] Watcher Closed')
-    await SocketAuthority.close()
-    Logger.info('[Server] Closing HTTP Server')
-    await new Promise((resolve) => this.server.close(resolve))
-    Logger.info('[Server] HTTP Server Closed')
+    try {
+      this.cronManager?.stop?.()
+    } catch (error) {
+      Logger.error('[Server] Error stopping scheduled tasks', error)
+    }
+
+    try {
+      const watcherCloseResults = Watcher.close()
+      if (Array.isArray(watcherCloseResults)) {
+        await Promise.allSettled(watcherCloseResults)
+      }
+      Logger.info('[Server] Watcher Closed')
+    } catch (error) {
+      Logger.error('[Server] Error closing Watcher', error)
+    }
+
+    try {
+      await SocketAuthority.close()
+    } catch (error) {
+      Logger.error('[Server] Error closing SocketAuthority', error)
+    }
+
+    if (this.server) {
+      Logger.info('[Server] Closing HTTP Server')
+      try {
+        await new Promise((resolve) => {
+          let settled = false
+          const done = () => {
+            if (!settled) {
+              settled = true
+              clearTimeout(forceCloseTimer)
+              resolve()
+            }
+          }
+          const forceCloseTimer = setTimeout(() => {
+            Logger.warn('[Server] HTTP Server close timed out, forcing open connections closed')
+            this.server.closeAllConnections?.()
+            done()
+          }, 5000)
+          if (typeof forceCloseTimer.unref === 'function') {
+            forceCloseTimer.unref()
+          }
+          this.server.close((err) => {
+            if (err && err.code !== 'ERR_SERVER_NOT_RUNNING') {
+              Logger.error('[Server] Error closing HTTP Server', err)
+            }
+            done()
+          })
+          this.server.closeIdleConnections?.()
+        })
+        Logger.info('[Server] HTTP Server Closed')
+      } catch (error) {
+        Logger.error('[Server] Error closing HTTP Server', error)
+      }
+    }
+
+    await Database.disconnect()
   }
 }
 module.exports = Server

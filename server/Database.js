@@ -13,6 +13,7 @@ const MigrationManager = require('./managers/MigrationManager')
 class Database {
   constructor() {
     this.sequelize = null
+    this._disconnectPromise = null
     this.dbPath = null
     this.isNew = false // New absdatabase.sqlite created
     this.hasRootUser = false // Used to show initialization page in web ui
@@ -269,6 +270,14 @@ class Database {
       return true
     } catch (error) {
       Logger.error(`[Database] Failed to connect to db`, error)
+      if (this.sequelize) {
+        await this.sequelize.close().catch((closeErr) => {
+          Logger.error(`[Database] Failed to close db after connect error`, closeErr)
+        })
+        this.sequelize = null
+      }
+      this.supportsUnaccent = false
+      this.supportsUnicodeFoldings = false
       return false
     }
   }
@@ -302,8 +311,25 @@ class Database {
    * Disconnect from db
    */
   async disconnect() {
+    if (this._disconnectPromise) {
+      return this._disconnectPromise
+    }
     Logger.info(`[Database] Disconnecting sqlite db`)
-    await this.sequelize.close()
+    const sequelizeInstance = this.sequelize
+    if (!sequelizeInstance) return
+
+    this._disconnectPromise = (async () => {
+      try {
+        await sequelizeInstance.close()
+      } finally {
+        if (this.sequelize === sequelizeInstance) {
+          this.sequelize = null
+        }
+        this._disconnectPromise = null
+      }
+    })()
+
+    return this._disconnectPromise
   }
 
   /**
@@ -311,6 +337,7 @@ class Database {
    */
   async reconnect() {
     Logger.info(`[Database] Reconnecting sqlite db`)
+    this.libraryFilterData = {}
     await this.init()
   }
 
