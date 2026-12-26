@@ -1,0 +1,93 @@
+name: Require an approved issue
+
+# Closes new PRs that don't mention an open issue labeled `approved-for-pr`.
+# To let a PR through anyway, reopen it: only newly opened PRs are checked.
+#
+# pull_request_target gives this job a write token on PRs from forks.
+# Never check out or run code from the PR here.
+on:
+  pull_request_target:
+    types: [opened]
+
+permissions:
+  issues: read
+  pull-requests: write
+
+jobs:
+  check:
+    if: github.repository_owner == 'audiobookshelf'
+    runs-on: ubuntu-latest
+    steps:
+      - name: Check for an approved issue
+        uses: actions/github-script@v9
+        with:
+          script: |
+            const LABEL = 'approved-for-pr'
+            const EXEMPT_USERS = ['weblate', 'dependabot[bot]']
+            const ISSUE_REPOS = ['audiobookshelf', 'audiobookshelf-client-react']
+
+            const { owner, repo } = context.repo
+            const pr = context.payload.pull_request
+            const author = pr.user.login
+
+            if (EXEMPT_USERS.includes(author)) {
+              core.info(`${author} is exempt`)
+              return
+            }
+            const { data: access } = await github.rest.repos.getCollaboratorPermissionLevel({ owner, repo, username: author })
+            if (['admin', 'write'].includes(access.permission)) {
+              core.info(`${author} is a maintainer`)
+              return
+            }
+
+            // Drop HTML comments first, since the PR template has example issue numbers in them
+            const text = `${pr.title}\n${pr.body || ''}`.replace(/<!--[\s\S]*?(-->|$)/g, '')
+
+            // Matches #123, owner/repo#123 and issue URLs. advplyr was the server repo's previous owner.
+            const pattern = /(?:github\.com\/(?:audiobookshelf|advplyr)\/([\w.-]+)\/issues\/|(?:\b(?:audiobookshelf|advplyr)\/([\w.-]+)|(?<![\w/&-]))#)(\d+)\b/gi
+            const mentioned = new Map()
+            for (const [, urlRepo, shortRepo, number] of text.matchAll(pattern)) {
+              const issueRepo = (urlRepo || shortRepo || repo).toLowerCase()
+              if (ISSUE_REPOS.includes(issueRepo)) {
+                mentioned.set(`${owner}/${issueRepo}#${number}`, { owner, repo: issueRepo, issue_number: Number(number) })
+              }
+            }
+
+            const notApproved = []
+            for (const [name, params] of [...mentioned].slice(0, 20)) {
+              let issue
+              try {
+                issue = (await github.rest.issues.get(params)).data
+              } catch (error) {
+                // Any other error fails the job and leaves the PR open
+                if (error.status === 404 || error.status === 410) continue
+                throw error
+              }
+              if (issue.pull_request) continue
+              if (issue.state === 'open' && issue.labels.some((label) => (label.name || label) === LABEL)) {
+                core.info(`${name} is approved`)
+                return
+              }
+              notApproved.push(name)
+            }
+
+            const reason = notApproved.length
+              ? `None of the issues it mentions are open and approved yet (${notApproved.join(', ')}).`
+              : `This one doesn't mention an issue.`
+
+            await github.rest.issues.createComment({
+              owner,
+              repo,
+              issue_number: pr.number,
+              body: [
+                `Thank you for the PR! We only review PRs for open issues labeled \`${LABEL}\`. ${reason} It has been closed automatically, but it can be reopened.`,
+                '',
+                `1. Find or open an issue for this change, and wait for a maintainer to label it \`${LABEL}\`.`,
+                '2. Add the issue to this PR\'s description, for example `Fixes #1234`, and leave a comment here. A maintainer will reopen the PR.',
+                '',
+                'Please don\'t open a new PR, and don\'t delete or force-push the branch while this one is closed, because GitHub can\'t reopen it after that.',
+                '',
+                'See the [contribution guidelines](https://audiobookshelf.org/docs/contributing/code-contributions) for details.'
+              ].join('\n')
+            })
+            await github.rest.pulls.update({ owner, repo, pull_number: pr.number, state: 'closed' })
