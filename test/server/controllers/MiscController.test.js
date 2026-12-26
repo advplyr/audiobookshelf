@@ -4,9 +4,13 @@ const sinon = require('sinon')
 const os = require('os')
 const Path = require('path')
 const fs = require('fs/promises')
+const { createWriteStream } = require('fs')
+const { pipeline } = require('stream/promises')
+const archiver = require('../../../server/libs/archiver')
 const fsExtra = require('../../../server/libs/fsExtra')
 
 const Database = require('../../../server/Database')
+const SocketAuthority = require('../../../server/SocketAuthority')
 const MiscController = require('../../../server/controllers/MiscController')
 const FileSystemController = require('../../../server/controllers/FileSystemController')
 const Logger = require('../../../server/Logger')
@@ -177,6 +181,152 @@ describe('upload path collisions', () => {
     const destination = Path.join(folder.path, 'Author A', 'Book B', '01.mp3')
     expect(await fs.readFile(destination, 'utf8')).to.equal('new-audio')
     expect(await pathExists(file.tempFilePath)).to.equal(false)
+  })
+
+  describe('audiobook ZIP uploads', () => {
+    async function zipFile(entries, options = {}) {
+      const file = fakeUploadFile('Book.ZIP', '')
+      const archive = archiver('zip', options)
+      const written = pipeline(archive, createWriteStream(file.tempFilePath))
+      for (const [name, data] of entries) {
+        if (data.symlink) archive.symlink(name, data.symlink)
+        else archive.append(data, { name })
+      }
+      await archive.finalize()
+      await written
+      file.size = (await fs.stat(file.tempFilePath)).size
+      return file
+    }
+
+    async function uploadZip(file, user = uploadUser, overwrite = false) {
+      const req = uploadRequest({ user, files: { 0: file } })
+      req.body.overwrite = overwrite
+      const res = mockRes()
+      await MiscController.handleUpload(req, res)
+      return res
+    }
+
+    it('reports extraction progress to the uploader using only the uncompressed files being imported', async () => {
+      const emit = sinon.stub(SocketAuthority, 'clientEmitter')
+      const zip = await zipFile([['01.mp3', 'first'], ['02.mp3', 'second'], ['ignored.bin', 'ignored']])
+      const req = uploadRequest({ user: { ...uploadUser, id: 'user-id' }, files: { 0: zip } })
+      req.body.uploadId = 'this-upload'
+      const res = mockRes()
+      await MiscController.handleUpload(req, res)
+
+      expect(res.statusCode).to.equal(200)
+      expect(emit.firstCall.args).to.deep.equal(['user-id', 'zip_extract_progress', { uploadId: 'this-upload', loaded: 0, total: 11 }])
+      expect(emit.lastCall.args).to.deep.equal(['user-id', 'zip_extract_progress', { uploadId: 'this-upload', loaded: 11, total: 11 }])
+    })
+
+    it('imports out-of-order tracks and sidecars as one book, skipping hidden and unrelated files', async () => {
+      const zip = await zipFile([
+        ['02-CZ-1.mp3', 'second'],
+        ['01-CZ-1.MP3', 'first'],
+        ['metadata/cover.jpg', 'cover'],
+        ['metadata/metadata.json', '{}'],
+        ['__MACOSX/01-CZ-1.MP3', 'hidden'],
+        ['.hidden/extra.mp3', 'hidden'],
+        ['nested.zip', 'unrelated'],
+        ['extra.exe', 'unrelated']
+      ])
+      const res = await uploadZip(zip)
+      expect(res.statusCode).to.equal(200)
+      const book = Path.join(folder.path, 'Author A', 'Book B')
+      expect(await fs.readdir(book)).to.have.members(['01-CZ-1.MP3', '02-CZ-1.mp3', 'cover.jpg', 'metadata.json'])
+      expect(await fs.readFile(Path.join(book, '01-CZ-1.MP3'), 'utf8')).to.equal('first')
+      expect(await fs.readFile(Path.join(book, '02-CZ-1.mp3'), 'utf8')).to.equal('second')
+    })
+
+    it('accepts stored ZIPs and sanitizes nested track names like loose files', async () => {
+      const zip = await zipFile([['Book/01: Łódź.mp3', 'first']], { store: true })
+      expect((await uploadZip(zip)).statusCode).to.equal(200)
+      const track = Path.join(folder.path, 'Author A', 'Book B', '01 - Łódź.mp3')
+      expect(await fs.readFile(track, 'utf8')).to.equal('first')
+    })
+
+    it('rejects duplicate paths and conflicting basenames before creating a directory', async () => {
+      for (const other of ['CD1/01.mp3', 'CD2/01.MP3']) {
+        const zip = await zipFile([['CD1/01.mp3', 'first'], [other, 'second']])
+        const res = await uploadZip(zip)
+        expect(res.statusCode).to.equal(409)
+        expect(res.body.code).to.equal(uploadPath.UPLOAD_ERROR_CODE.duplicateFileName)
+      }
+      expect(await fs.readdir(folder.path)).to.be.empty
+    })
+
+    it('applies existing folder permissions and overwrite checks to the extracted names', async () => {
+      const book = Path.join(folder.path, 'Author A', 'Book B')
+      await fs.mkdir(book, { recursive: true })
+      const existing = Path.join(book, '01.m4b')
+      await fs.writeFile(existing, 'original')
+      const zip = await zipFile([['Book/01.m4b', 'replacement']])
+      expect((await uploadZip(zip)).statusCode).to.equal(403)
+      expect((await uploadZip(zip, updateUser)).statusCode).to.equal(409)
+      expect(await fs.readFile(existing, 'utf8')).to.equal('original')
+      expect((await uploadZip(zip, deleteUser, true)).statusCode).to.equal(200)
+      expect(await fs.readFile(existing, 'utf8')).to.equal('replacement')
+    })
+
+    it('rejects archives with no audio, broken ZIPs and excessive expansion', async () => {
+      const zip = await zipFile([['cover.jpg', 'cover']])
+      expect((await uploadZip(zip)).statusCode).to.equal(400)
+      await fs.writeFile(zip.tempFilePath, 'invalid ZIP')
+      expect((await uploadZip(zip)).statusCode).to.equal(400)
+      const oversized = await zipFile([['01.mp3', Buffer.alloc(1024 * 1024)]])
+      expect((await uploadZip(oversized)).statusCode).to.equal(413)
+      expect(await fs.readdir(folder.path)).to.be.empty
+    })
+
+    it('rejects symbolic links and encrypted tracks', async () => {
+      const link = await zipFile([['01.mp3', { symlink: 'track.mp3' }]])
+      expect((await uploadZip(link)).statusCode).to.equal(400)
+      const encrypted = await zipFile([['01.mp3', 'track']])
+      const data = await fs.readFile(encrypted.tempFilePath)
+      const header = data.lastIndexOf(Buffer.from('PK\x01\x02'))
+      data[header + 8] |= 1 // encrypted flag
+      await fs.writeFile(encrypted.tempFilePath, data)
+      expect((await uploadZip(encrypted)).statusCode).to.equal(400)
+      expect(await fs.readdir(folder.path)).to.be.empty
+    })
+
+    it('refuses unsafe archive paths', async () => {
+      const zip = await zipFile([['ab/01.mp3', 'track']])
+      // The writer normally strips parent segments. Replace the equal-length prefix in both headers.
+      const data = await fs.readFile(zip.tempFilePath)
+      await fs.writeFile(zip.tempFilePath, data.toString('latin1').replaceAll('ab/01.mp3', '../01.mp3'), 'latin1')
+      expect((await uploadZip(zip)).statusCode).to.equal(400)
+      expect(await fs.readdir(folder.path)).to.be.empty
+    })
+
+    it('leaves no partial book and preserves existing tracks when a later CRC check fails', async () => {
+      const zip = await zipFile([['01.mp3', 'replacement'], ['02.mp3', 'second']])
+      const data = await fs.readFile(zip.tempFilePath)
+      const lastHeader = data.lastIndexOf(Buffer.from('PK\x01\x02'))
+      data[lastHeader + 16] ^= 1 // CRC-32 in the central directory
+      await fs.writeFile(zip.tempFilePath, data)
+      expect((await uploadZip(zip)).statusCode).to.equal(400)
+      expect(await fs.readdir(folder.path)).to.be.empty
+
+      const book = Path.join(folder.path, 'Author A', 'Book B')
+      await fs.mkdir(book, { recursive: true })
+      const existing = Path.join(book, '01.mp3')
+      await fs.writeFile(existing, 'original')
+      expect((await uploadZip(zip, deleteUser, true)).statusCode).to.equal(400)
+      expect(await fs.readdir(book)).to.deep.equal(['01.mp3'])
+      expect(await fs.readFile(existing, 'utf8')).to.equal('original')
+    })
+
+    it('rejects mixed requests and ZIP uploads to podcast libraries', async () => {
+      const zip = await zipFile([['01.mp3', 'first']])
+      const req = uploadRequest({ files: { 0: zip, 1: fakeUploadFile('02.mp3', 'second') } })
+      const res = mockRes()
+      await MiscController.handleUpload(req, res)
+      expect(res.statusCode).to.equal(400)
+      await library.update({ mediaType: 'podcast' })
+      expect((await uploadZip(zip)).statusCode).to.equal(400)
+      expect(await fs.readdir(folder.path)).to.be.empty
+    })
   })
 
   it('refuses overwriting an existing file by default and leaves it unchanged', async () => {
