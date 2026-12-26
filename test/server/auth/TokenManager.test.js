@@ -143,5 +143,192 @@ describe('TokenManager', () => {
       expect(sessionDestroy.calledOnceWith(sinon.match({ where: { userId } }))).to.be.true
       expect(result).to.equal(null)
     })
+
+    it('destroys all user sessions and returns null if rotateTokensForSession returns null', async () => {
+      rotateStub.resolves(null)
+      const req = makeReq({ refreshToken: 'refresh-current' })
+      const res = { cookie: sinon.spy() }
+
+      const result = await tokenManager.invalidateJwtSessionsForUser(targetUser, req, res)
+
+      expect(rotateStub.calledOnceWith(currentSession, targetUser, req, res, false)).to.be.true
+      expect(sessionDestroy.calledOnceWith(sinon.match({ where: { userId } }))).to.be.true
+      expect(sessionDestroy.firstCall.args[0].where.id).to.equal(undefined)
+      expect(result).to.equal(null)
+    })
+
+    it('prefers x-refresh-token header over cookie and handles undefined req.cookies', async () => {
+      const req = { user: { id: userId }, headers: { 'x-refresh-token': 'header-tok' }, cookies: { refresh_token: 'cookie-tok' } }
+      const res = { cookie: sinon.spy() }
+      await tokenManager.invalidateJwtSessionsForUser(targetUser, req, res)
+      expect(sessionFindOne.firstCall.args[0].where[Op.or]).to.deep.equal([{ refreshToken: 'header-tok' }, { lastRefreshToken: 'header-tok' }])
+
+      sessionFindOne.resetHistory()
+      sessionDestroy.resetHistory()
+      const reqNoCookies = { user: { id: userId }, headers: {} }
+      const res2 = { cookie: sinon.spy() }
+      const resNull = await tokenManager.invalidateJwtSessionsForUser(targetUser, reqNoCookies, res2)
+      expect(resNull).to.equal(null)
+      expect(sessionFindOne.called).to.be.false
+      expect(sessionDestroy.calledOnceWith(sinon.match({ where: { userId } }))).to.be.true
+
+      sessionFindOne.resetHistory()
+      sessionDestroy.resetHistory()
+      const reqInvalidCookie = { user: { id: userId }, headers: {}, cookies: { refresh_token: { invalid: true } } }
+      const res3 = { cookie: sinon.spy() }
+      const resInvalid = await tokenManager.invalidateJwtSessionsForUser(targetUser, reqInvalidCookie, res3)
+      expect(resInvalid).to.equal(null)
+      expect(sessionFindOne.called).to.be.false
+      expect(sessionDestroy.calledOnceWith(sinon.match({ where: { userId } }))).to.be.true
+    })
+
+    it('destroys all sessions if matched session via lastRefreshToken has expired grace period', async () => {
+      sessionFindOne.resolves({
+        id: 'session-expired',
+        userId,
+        refreshToken: 'newer-token',
+        lastRefreshToken: 'refresh-old',
+        expiresAt: new Date(Date.now() + 60000),
+        lastRefreshTokenExpiresAt: new Date(Date.now() - 1000)
+      })
+      const req = makeReq({ refreshToken: 'refresh-old' })
+      const res = { cookie: sinon.spy() }
+
+      const result = await tokenManager.invalidateJwtSessionsForUser(targetUser, req, res)
+
+      expect(rotateStub.called).to.be.false
+      expect(sessionDestroy.calledOnceWith(sinon.match({ where: { userId } }))).to.be.true
+      expect(result).to.equal(null)
+    })
+  })
+
+  describe('rotateTokensForSession null session race & strict rotation (#5846)', () => {
+    it('returns null and skips setting cookie when raced session was concurrently deleted', async () => {
+      const sessionUpdate = sinon.stub().resolves([0])
+      const sessionFindOne = sinon.stub().resolves(null)
+      sinon.stub(Database, 'sessionModel').get(() => ({
+        update: sessionUpdate,
+        findOne: sessionFindOne
+      }))
+
+      const session = { id: 'sess-1', refreshToken: 'old-refresh' }
+      const user = { id: userId, username: 'testuser' }
+      const req = { protocol: 'http', get: () => 'localhost', headers: {} }
+      const res = { cookie: sinon.spy() }
+
+      const result = await tokenManager.rotateTokensForSession(session, user, req, res)
+
+      expect(result).to.equal(null)
+      expect(sessionFindOne.calledOnceWith({ where: { id: 'sess-1' } })).to.be.true
+      expect(res.cookie.called).to.be.false
+    })
+
+    it('clears lastRefreshToken on concurrent rotation race when gracePeriod is false', async () => {
+      const sessionUpdate = sinon.stub()
+      sessionUpdate.onFirstCall().resolves([0])
+      sessionUpdate.onSecondCall().resolves([1])
+      const sessionFindOne = sinon.stub().resolves({
+        id: 'sess-1',
+        refreshToken: 'raced-refresh',
+        lastRefreshToken: 'old-refresh',
+        lastRefreshTokenExpiresAt: new Date(Date.now() + 600000)
+      })
+      sinon.stub(Database, 'sessionModel').get(() => ({
+        update: sessionUpdate,
+        findOne: sessionFindOne
+      }))
+
+      const session = { id: 'sess-1', refreshToken: 'old-refresh' }
+      const user = { id: userId, username: 'testuser' }
+      const req = { protocol: 'http', get: () => 'localhost', headers: {} }
+      const res = { cookie: sinon.spy() }
+
+      const result = await tokenManager.rotateTokensForSession(session, user, req, res, false)
+
+      expect(result).to.be.an('object')
+      expect(sessionUpdate.calledTwice).to.be.true
+      expect(sessionUpdate.secondCall.args[0].lastRefreshToken).to.equal(null)
+      expect(sessionUpdate.secondCall.args[0].lastRefreshTokenExpiresAt).to.equal(null)
+      expect(session.lastRefreshToken).to.equal(null)
+      expect(res.cookie.calledOnce).to.be.true
+    })
+
+    it('handleRefreshToken returns Invalid refresh token without setting cookie when rotateTokensForSession returns null', async () => {
+      const refreshTok = tokenManager.generateRefreshToken({ id: userId, username: 'testuser' })
+      const session = {
+        id: 'sess-1',
+        refreshToken: refreshTok,
+        expiresAt: new Date(Date.now() + 60000)
+      }
+      sinon.stub(Database, 'sessionModel').get(() => ({
+        findOne: sinon.stub().resolves(session)
+      }))
+      sinon.stub(Database, 'userModel').get(() => ({
+        getUserById: sinon.stub().resolves({ id: userId, username: 'testuser', isActive: true })
+      }))
+      const rotateStub = sinon.stub(tokenManager, 'rotateTokensForSession').resolves(null)
+      const res = { cookie: sinon.spy() }
+
+      const result = await tokenManager.handleRefreshToken(refreshTok, { cookies: { refresh_token: refreshTok }, headers: {} }, res)
+
+      expect(rotateStub.calledOnce).to.be.true
+      expect(res.cookie.called).to.be.false
+      expect(result).to.deep.equal({ error: 'Invalid refresh token' })
+    })
+
+    it('returns null without setting cookie when strict rotation clearedCount is 0', async () => {
+      const sessionUpdate = sinon.stub()
+      sessionUpdate.onFirstCall().resolves([0])
+      sessionUpdate.onSecondCall().resolves([0])
+      const sessionFindOne = sinon.stub().resolves({ id: 'sess-1', refreshToken: 'raced-refresh' })
+      sinon.stub(Database, 'sessionModel').get(() => ({
+        update: sessionUpdate,
+        findOne: sessionFindOne
+      }))
+
+      const session = { id: 'sess-1', refreshToken: 'old-refresh' }
+      const user = { id: userId, username: 'testuser' }
+      const req = { protocol: 'http', get: () => 'localhost', headers: {} }
+      const res = { cookie: sinon.spy() }
+
+      const result = await tokenManager.rotateTokensForSession(session, user, req, res, false)
+      expect(result).to.equal(null)
+      expect(res.cookie.called).to.be.false
+    })
+
+    it('returns null without setting cookie on gracePeriod=true race without grace match', async () => {
+      const sessionUpdate = sinon.stub().resolves([0])
+      const sessionFindOne = sinon.stub().resolves({
+        id: 'sess-1',
+        refreshToken: 'post-pw-change',
+        lastRefreshToken: null,
+        lastRefreshTokenExpiresAt: null
+      })
+      sinon.stub(Database, 'sessionModel').get(() => ({
+        update: sessionUpdate,
+        findOne: sessionFindOne
+      }))
+
+      const session = { id: 'sess-1', refreshToken: 'old-refresh' }
+      const user = { id: userId, username: 'testuser' }
+      const req = { protocol: 'http', get: () => 'localhost', headers: {} }
+      const res = { cookie: sinon.spy() }
+
+      const result = await tokenManager.rotateTokensForSession(session, user, req, res, true)
+      expect(result).to.equal(null)
+      expect(res.cookie.called).to.be.false
+    })
+
+    it('invalidateRefreshToken destroys sessions matching refreshToken or lastRefreshToken', async () => {
+      const destroyStub = sinon.stub().resolves(1)
+      sinon.stub(Database, 'sessionModel').get(() => ({
+        destroy: destroyStub
+      }))
+
+      const ok = await tokenManager.invalidateRefreshToken('grace-tok')
+      expect(ok).to.equal(true)
+      expect(destroyStub.calledOnce).to.be.true
+      expect(destroyStub.firstCall.args[0].where[Op.or]).to.deep.equal([{ refreshToken: 'grace-tok' }, { lastRefreshToken: 'grace-tok' }])
+    })
   })
 })
