@@ -1,4 +1,6 @@
 const axios = require('axios')
+const https = require('node:https')
+const { pipeline } = require('node:stream/promises')
 const Path = require('path')
 const ssrfFilter = require('ssrf-req-filter')
 const exec = require('child_process').exec
@@ -318,7 +320,7 @@ module.exports.downloadFile = (url, filepath, contentTypeFilter = null) => {
       },
       timeout: 30000,
       httpAgent: global.DisableSsrfRequestFilter?.(url) ? null : ssrfFilter(url),
-      httpsAgent: global.DisableSsrfRequestFilter?.(url) ? null : ssrfFilter(url)
+      httpsAgent: global.DisableSsrfRequestFilter?.(url) ? null : ssrfFilter.requestFilterHandler(new https.Agent())
     })
       .then((response) => {
         // Validate content type
@@ -331,7 +333,7 @@ module.exports.downloadFile = (url, filepath, contentTypeFilter = null) => {
 
         // Write to filepath
         const writer = fs.createWriteStream(filepath)
-        response.data.pipe(writer)
+        pipeline(response.data, writer).then(resolve, reject)
 
         let lastProgress = 0
         response.data.on('data', (chunk) => {
@@ -342,9 +344,6 @@ module.exports.downloadFile = (url, filepath, contentTypeFilter = null) => {
             lastProgress = progress
           }
         })
-
-        writer.on('finish', resolve)
-        writer.on('error', reject)
       })
       .catch((err) => {
         Logger.error(`[fileUtils] Failed to download file "${filepath}"`, err)
